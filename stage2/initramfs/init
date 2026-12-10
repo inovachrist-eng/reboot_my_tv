@@ -1,0 +1,195 @@
+#!/bin/sh
+# ==============================================================================
+# TV98 (Allwinner H616) — Mini-LinuxBoot /init
+# Ordre de demarrage strict :
+#   1. Cle USB (/dev/sd*)
+#   2. Carte microSD (sdc0 / 04020000.mmc)
+#   3. Memoire interne eMMC (Linux si installe, sinon retour propre Android stock)
+# ==============================================================================
+set -u
+
+export PATH="/bin:/sbin:/usr/bin:/usr/sbin"
+
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+if [ -c /dev/console ]; then
+    exec </dev/console >/dev/console 2>&1
+fi
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /mnt/probe /mnt/root
+
+log() {
+    printf '[TV98-BOOT] %s\n' "$*"
+}
+
+QEMU_TEST=0
+if grep -q 'tv98\.qemu_test=1' /proc/cmdline 2>/dev/null; then
+    QEMU_TEST=1
+fi
+
+log "================================================"
+log " TV98 Mini-LinuxBoot (1. USB -> 2. SD -> 3. eMMC)"
+log "================================================"
+
+# Attendre stabilisation USB Mass Storage et MMC (jusqu'a 4s)
+log "Attente detection peripheriques USB / SD..."
+WAIT_SEC=0
+while [ "$WAIT_SEC" -lt 4 ]; do
+    if ls /dev/sd* >/dev/null 2>&1; then
+        sleep 1
+        break
+    fi
+    sleep 1
+    WAIT_SEC=$((WAIT_SEC + 1))
+done
+
+# Fonction : tente de demarrer Linux depuis une partition donnee ($1=dev, $2=label)
+try_boot_partition() {
+    DEV="$1"
+    SRC_LABEL="$2"
+
+    [ -b "$DEV" ] || return 1
+
+    umount /mnt/probe 2>/dev/null || true
+    if ! mount -o ro "$DEV" /mnt/probe 2>/dev/null; then
+        return 1
+    fi
+
+    # 1. Verifier presence d'une config extlinux (standard Armbian/Debian/TV98)
+    EXTLINUX=""
+    for cand in /mnt/probe/boot/extlinux/extlinux.conf /mnt/probe/extlinux/extlinux.conf; do
+        if [ -f "$cand" ]; then
+            EXTLINUX="$cand"
+            break
+        fi
+    done
+
+    if [ -n "$EXTLINUX" ]; then
+        log "Trouve $EXTLINUX sur $SRC_LABEL ($DEV) !"
+        KERNEL_REL="$(awk 'toupper($1)=="LINUX" || toupper($1)=="KERNEL" {print $2; exit}' "$EXTLINUX")"
+        FDT_REL="$(awk 'toupper($1)=="FDT" {print $2; exit}' "$EXTLINUX")"
+        INITRD_REL="$(awk 'toupper($1)=="INITRD" {print $2; exit}' "$EXTLINUX")"
+        APPEND_LINE="$(awk 'toupper($1)=="APPEND" {sub(/^[ \t]*[Aa][Pp][Pp][Ee][Nn][Dd][ \t]+/, ""); print; exit}' "$EXTLINUX")"
+
+        if [ "$QEMU_TEST" -eq 1 ]; then
+            log "QEMU_TEST_RESULT=SELECTED:$SRC_LABEL:$DEV:EXTLINUX:$KERNEL_REL"
+            umount /mnt/probe 2>/dev/null || true
+            poweroff -f
+            exit 0
+        fi
+
+        # Resoudre chemins relatifs a la racine de la partition
+        KPATH="/mnt/probe/${KERNEL_REL#/}"
+        [ ! -f "$KPATH" ] && KPATH="/mnt/probe/boot/${KERNEL_REL#/}"
+
+        if [ -f "$KPATH" ] && command -v kexec >/dev/null 2>&1; then
+            KARGS="--command-line=${APPEND_LINE:-console=ttyS0,115200 console=tty0 root=$DEV rootwait rw}"
+            if [ -n "$FDT_REL" ] && [ -f "/mnt/probe/${FDT_REL#/}" ]; then
+                FDT_ARG="--dtb=/mnt/probe/${FDT_REL#/}"
+            elif [ -f /etc/tv98.dtb ]; then
+                FDT_ARG="--dtb=/etc/tv98.dtb"
+            else
+                FDT_ARG=""
+            fi
+
+            if [ -n "$INITRD_REL" ] && [ -f "/mnt/probe/${INITRD_REL#/}" ]; then
+                INITRD_ARG="--initrd=/mnt/probe/${INITRD_REL#/}"
+            else
+                INITRD_ARG=""
+            fi
+
+            log "Chargement kexec : $KPATH ($SRC_LABEL)"
+            # shellcheck disable=SC2086
+            if kexec -l "$KPATH" $FDT_ARG $INITRD_ARG "$KARGS"; then
+                umount /mnt/probe 2>/dev/null || true
+                log "Execution kexec -> demarrage Linux ($SRC_LABEL)..."
+                kexec -e
+            else
+                log "Echec kexec -l sur $KPATH, tentative switch_root si rootfs complet..."
+            fi
+        fi
+    fi
+
+    # 2. Mode direct switch_root : si la partition contient un rootfs Linux complet (/sbin/init + /etc/tv98-rootfs)
+    if [ -x /mnt/probe/sbin/init ] && [ -f /mnt/probe/etc/tv98-rootfs ]; then
+        log "Rootfs Linux direct detecte sur $SRC_LABEL ($DEV) !"
+        if [ "$QEMU_TEST" -eq 1 ]; then
+            log "QEMU_TEST_RESULT=SELECTED:$SRC_LABEL:$DEV:SWITCH_ROOT"
+            umount /mnt/probe 2>/dev/null || true
+            poweroff -f
+            exit 0
+        fi
+
+        umount /mnt/probe 2>/dev/null || true
+        if mount -o rw "$DEV" /mnt/root 2>/dev/null; then
+            log "switch_root -> /sbin/init sur $SRC_LABEL ($DEV)..."
+            umount /proc /sys 2>/dev/null || true
+            exec switch_root /mnt/root /sbin/init
+        fi
+    fi
+
+    umount /mnt/probe 2>/dev/null || true
+    return 1
+}
+
+# ==============================================================================
+# PRIORITE 1 : CLE USB (/dev/sd*)
+# ==============================================================================
+log "[1/3] Recherche systeme Linux sur USB (/dev/sd*)..."
+for dev in /dev/sd[a-z][0-9]* /dev/sd[a-z]; do
+    [ -b "$dev" ] || continue
+    try_boot_partition "$dev" "USB" && exit 0
+done
+
+# ==============================================================================
+# PRIORITE 2 : CARTE MICROSD (sdc0 -> 04020000.mmc, ou virtio/sd en QEMU)
+# ==============================================================================
+log "[2/3] Recherche systeme Linux sur carte SD (sdc0)..."
+for blk in /sys/block/mmcblk* /sys/block/vd*; do
+    [ -e "$blk" ] || continue
+    BNAME="$(basename "$blk")"
+    REALP="$(readlink -f "$blk" 2>/dev/null || echo '')"
+    # Exclure eMMC interne (04022000.mmc = sdc2)
+    case "$REALP" in
+        *04022000.mmc*) continue ;;
+    esac
+    for dev in "/dev/${BNAME}p"* "/dev/${BNAME}"[0-9]* "/dev/${BNAME}"; do
+        [ -b "$dev" ] || continue
+        try_boot_partition "$dev" "SD" && exit 0
+    done
+done
+
+# ==============================================================================
+# PRIORITE 3 : MEMOIRE INTERNE eMMC (Linux eMMC ou retour propre Android stock)
+# ==============================================================================
+log "[3/3] Aucun Linux trouve sur USB ni SD -> fallback eMMC..."
+for blk in /sys/block/mmcblk*; do
+    [ -e "$blk" ] || continue
+    BNAME="$(basename "$blk")"
+    REALP="$(readlink -f "$blk" 2>/dev/null || echo '')"
+    case "$REALP" in
+        *04022000.mmc*)
+            for dev in "/dev/${BNAME}p"*; do
+                [ -b "$dev" ] || continue
+                try_boot_partition "$dev" "EMMC_LINUX" && exit 0
+            done
+            ;;
+    esac
+done
+
+if [ "$QEMU_TEST" -eq 1 ]; then
+    log "QEMU_TEST_RESULT=SELECTED:EMMC_ANDROID_FALLBACK"
+    poweroff -f
+    exit 0
+fi
+
+log "Activation bypass one-shot (RTC GPR5 = 0x54563938) -> retour Android stock..."
+if command -v devmem >/dev/null 2>&1; then
+    devmem 0x07090114 32 0x54563938 || true
+fi
+sync
+reboot -f
+
+# Secours si reboot -f ne repond pas
+log "Shell de secours (reboot manuel requis)."
+exec /bin/sh

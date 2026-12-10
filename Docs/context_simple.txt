@@ -357,8 +357,10 @@ Voici l'ordre de travail que je recommande.
 | Ethernet dans U-Boot         | ❌ **Non fonctionnel** (`No ethernet found`) |
 | Ghidra 12.2 + JDK 25         | ✅ Installés dans `D:\CODAGE\tools\` (`analyzeHeadless` validé) |
 | CI GitHub Actions + ARM64    | ✅ Configurée (ShellCheck, PSScriptAnalyzer, QEMU aarch64) |
-| Vecteur de boot externe sûr  | 🔄 **Carte microSD (`sdc0`) prioritaire** (BROM H616 boote `sdc0` avant eMMC sans toucher à Android) |
-| Image Linux adaptée          | ⏳ Jalon 1–2 (Armbian/Debian ARM64 + DTB H616 TV98) |
+| Vecteur de boot externe sûr  | ✅ **Architecture Stage-2 validée (Ghidra 12.2)** : `1. USB → 2. SD → 3. eMMC` via `empty` (`p14`) + `go` + SMC `0x8000FF04` (sans toucher `TOC0`/`TOC1`/Android) |
+| Secure Boot (`TOC0`/`TOC1`)  | ⚠️ `sunxi_secure=secure` mais `sunxi_rotpk=0` (raison de ne pas toucher `TOC0`/`TOC1`) |
+| Image Linux & Stage-2        | ✅ **Prêts et vérifiés localement** : `stage2.bin` (8,91 Mio, 3/3 tests QEMU OK) + `tv98-debian-arm64-usb.img.xz` (297 Mo, étape bloquante `Validate` 100 % verte, `run #48490164792`) |
+| Wi-Fi interne (`skw_sdio`)   | ⚠️ Pilote propriétaire hors noyau Debian (178 firmwares sauvegardés hors Git) — prévoir écran HDMI + clavier USB au 1er boot |
 | Interface TV + mode 24/24    | ⏳ Jalon 3 (`toggle-gui.sh` + durcissement déjà prêts) |
 
-**Conclusion (alignée sur `context_detaille.txt` v8) :** le boot USB Host natif par U-Boot stock étant écarté, la voie la plus sûre et non destructive est le **boot Linux sur carte microSD (`sdc0`)**, qui laisse Android 100 % intact sur l'eMMC tout en permettant ensuite d'accéder à tous les ports USB, à l'interface TV fluide et au mode headless 24/24. Ghidra 12.2 est prêt localement pour toute vérification binaire ponctuelle si nécessaire.
+**Conclusion (Jalon 1A — 2026-12-10) :** grâce à Ghidra 12.2, nous avons prouvé que U-Boot stock permet de chaîner notre propre Mini-LinuxBoot AArch64 depuis la partition inutilisée `empty` (`mmcblk0p14`) via `sunxi_flash read` + `go` + SMC BL31 `0x8000FF04`, sans toucher au Secure Boot (`TOC0`/`TOC1`) ni à Android. Cela permet le démarrage **`1. USB → 2. SD → 3. eMMC`** même sans carte microSD, avec un premier test one-shot anti-brick via `boot_recovery`.

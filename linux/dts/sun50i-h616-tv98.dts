@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Device Tree mainline Linux 6.12 LTS pour Android TV Box TV98 (Allwinner H616)
+ * Derive de l'analyse materielle reelle de tv98-running.dtb :
+ *   - SoC : Allwinner H616 (sun50iw9p1), 4x Cortex-A53, 2 Gio DDR3
+ *   - PMIC : AXP1530 (compatible x-powers,axp313a) sur r_i2c @ 0x36
+ *   - Stockage : sdc0 (microSD, cd=PI16), sdc2 (eMMC 8-bit)
+ *   - USB : 4 controleurs EHCI/OHCI, VBUS USB1 pilote par PH8
+ *   - Video Stage-2 : simple-framebuffer HDMI 1280x720 deja initialise par U-Boot (0xBBF26AC0)
+ *   - Console : UART0 + LEDs PH6/PH7
+ */
+
+/dts-v1/;
+
+#include "sun50i-h616.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/leds/common.h>
+
+/ {
+	model = "TV98 Allwinner H616 Box";
+	compatible = "tv98,h616", "allwinner,sun50i-h616";
+
+	aliases {
+		serial0 = &uart0;
+		mmc0 = &mmc0;
+		mmc2 = &mmc2;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyS0,115200 console=tty0 earlycon=uart,mmio32,0x05000000 loglevel=6";
+
+		/* Framebuffer HDMI 1280x720 ARGB8888 (disp_reserve=3686400,0xbbf26ac0 d'U-Boot stock) */
+		framebuffer@bbf26ac0 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xbbf26ac0 0x0 0x00384000>;
+			width = <1280>;
+			height = <720>;
+			stride = <5120>;
+			format = "a8r8g8b8";
+			status = "okay";
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x80000000>; /* 2 Gio RAM */
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* BL31 (TF-A @ 0x48000000) + OP-TEE (@ 0x48600000) conserves intacts */
+		bl31_reserved: bl31@48000000 {
+			reg = <0x0 0x48000000 0x0 0x00800000>;
+			no-map;
+		};
+
+		/* Region securisee OP-TEE / disp_reserve d'U-Boot stock (80 Mio @ 0xBB000000) */
+		sec_mem_reserved: sec-mem@bb000000 {
+			reg = <0x0 0xbb000000 0x0 0x05000000>;
+			no-map;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		led-power {
+			function = LED_FUNCTION_POWER;
+			color = <LED_COLOR_ID_BLUE>;
+			gpios = <&pio 7 6 GPIO_ACTIVE_HIGH>; /* PH6 */
+			default-state = "on";
+		};
+
+		led-status {
+			function = LED_FUNCTION_STATUS;
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&pio 7 7 GPIO_ACTIVE_HIGH>; /* PH7 */
+			linux,default-trigger = "heartbeat";
+		};
+	};
+
+	reg_vcc5v: vcc5v {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-5v";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-always-on;
+	};
+
+	reg_vcc3v3: vcc3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&reg_vcc5v>;
+		regulator-always-on;
+	};
+
+	reg_usb1_vbus: usb1-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb1-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&reg_vcc5v>;
+		gpio = <&pio 7 8 GPIO_ACTIVE_HIGH>; /* PH8 : VBUS port USB1 */
+		enable-active-high;
+		regulator-always-on;
+	};
+};
+
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_ph_pins>;
+	status = "okay";
+};
+
+/* Slot microSD externe (sdc0) */
+&mmc0 {
+	vmmc-supply = <&reg_dldo1>;
+	cd-gpios = <&pio 8 16 GPIO_ACTIVE_LOW>; /* PI16 */
+	bus-width = <4>;
+	status = "okay";
+};
+
+/* eMMC interne 16 Go (sdc2) */
+&mmc2 {
+	vmmc-supply = <&reg_dldo1>;
+	vqmmc-supply = <&reg_aldo1>;
+	bus-width = <8>;
+	non-removable;
+	cap-mmc-hw-reset;
+	mmc-ddr-1_8v;
+	mmc-hs200-1_8v;
+	status = "okay";
+};
+
+/* PMIC AXP1530 (= AXP313a) sur R_TWI @ 0x36 */
+&r_i2c {
+	status = "okay";
+
+	axp313: pmic@36 {
+		compatible = "x-powers,axp313a";
+		reg = <0x36>;
+		wakeup-source;
+
+		regulators {
+			reg_dcdc1: dcdc1 {
+				regulator-always-on;
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <3400000>;
+				regulator-name = "vdd-gpu-sys";
+			};
+
+			reg_dcdc2: dcdc2 {
+				regulator-always-on;
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <1540000>;
+				regulator-name = "vdd-cpu";
+			};
+
+			reg_dcdc3: dcdc3 {
+				regulator-always-on;
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <1840000>;
+				regulator-name = "vdd-dram";
+			};
+
+			reg_aldo1: aldo1 {
+				regulator-always-on;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-name = "vcc-1v8";
+			};
+
+			reg_dldo1: dldo1 {
+				regulator-always-on;
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-name = "vcc-3v3-io";
+			};
+		};
+	};
+};
+
+/* Tous les ports USB Host (EHCI0..3 + OHCI0..3), USB1 VBUS sur PH8 */
+&usbphy {
+	usb1_vbus-supply = <&reg_usb1_vbus>;
+	status = "okay";
+};
+
+&ehci0 {
+	status = "okay";
+};
+
+&ohci0 {
+	status = "okay";
+};
+
+&ehci1 {
+	status = "okay";
+};
+
+&ohci1 {
+	status = "okay";
+};
+
+&ehci2 {
+	status = "okay";
+};
+
+&ohci2 {
+	status = "okay";
+};
+
+&ehci3 {
+	status = "okay";
+};
+
+&ohci3 {
+	status = "okay";
+};

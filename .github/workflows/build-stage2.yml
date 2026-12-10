@@ -1,0 +1,205 @@
+name: Build Stage-2 Bootloader (1. USB → 2. SD → 3. eMMC) & Tests QEMU
+
+on:
+  push:
+    branches: ["main", "feature/**"]
+    paths:
+      - "stage2/**"
+      - "linux/dts/**"
+      - ".github/workflows/build-stage2.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test-stage2:
+    name: Build Stage-2 (ARM32 Trampoline + H616 LinuxBoot) & QEMU Tests
+    runs-on: ubuntu-latest
+    env:
+      KERNEL_VER: "6.12.11"
+      BUSYBOX_VER: "1.36.1"
+      KEXEC_VER: "2.0.29"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Installer toolchain croisee ARM32/ARM64, QEMU et outils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc-arm-none-eabi binutils-arm-none-eabi \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            build-essential bc bison flex libelf-dev libssl-dev \
+            device-tree-compiler cpio xz-utils dosfstools mtools e2fsprogs \
+            qemu-system-arm shellcheck curl
+
+      - name: ShellCheck sur stage2/initramfs/init
+        run: shellcheck -S warning stage2/initramfs/init
+
+      - name: Compiler le trampoline ARM32 (stage2/trampoline)
+        run: |
+          make -C stage2/trampoline clean all
+          arm-none-eabi-objdump -d stage2/trampoline/trampoline.elf | head -n 60
+          # Verifier qu'il n'y a aucune section .got non vide
+          if arm-none-eabi-readelf -S stage2/trampoline/trampoline.elf | grep -q '\.got'; then
+            echo "::error::Section .got detectee dans trampoline.elf !"
+            exit 1
+          fi
+
+      - name: Cache sources et binaires statiques (Linux, BusyBox, kexec)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/src_cache
+            /tmp/prebuilt_cache
+          key: tv98-src-v2-${{ env.KERNEL_VER }}-${{ env.BUSYBOX_VER }}-${{ env.KEXEC_VER }}
+          save-always: true
+
+      - name: Telecharger sources Linux ${{ env.KERNEL_VER }}, BusyBox et kexec-tools
+        run: |
+          mkdir -p /tmp/src_cache /tmp/prebuilt_cache
+          if [ ! -f "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" ]; then
+            curl -L --fail --retry 3 -o "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" \
+              "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
+          fi
+          if [ ! -f "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" ]; then
+            curl -L --fail --retry 3 -o "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" \
+              "https://busybox.net/downloads/busybox-${BUSYBOX_VER}.tar.bz2"
+          fi
+          if [ ! -f "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" ]; then
+            curl -L --fail --retry 3 -o "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" \
+              "https://cdn.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-${KEXEC_VER}.tar.xz"
+          fi
+
+      - name: Compiler (ou reutiliser du cache) BusyBox statique (aarch64)
+        run: |
+          mkdir -p /tmp/build /tmp/rootfs/{bin,sbin,etc,proc,sys,dev,mnt/probe,mnt/root,usr/bin,usr/sbin}
+          if [ ! -f /tmp/prebuilt_cache/rootfs_busybox.tar ]; then
+            tar -xf "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" -C /tmp/build
+            cd "/tmp/build/busybox-${BUSYBOX_VER}"
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+            sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+            sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+            make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CONFIG_PREFIX=/tmp/rootfs install
+            tar -cf /tmp/prebuilt_cache/rootfs_busybox.tar -C /tmp/rootfs .
+          else
+            tar -xf /tmp/prebuilt_cache/rootfs_busybox.tar -C /tmp/rootfs
+          fi
+          file /tmp/rootfs/bin/busybox
+
+      - name: Compiler (ou reutiliser du cache) kexec-tools statique (aarch64)
+        run: |
+          if [ ! -f /tmp/prebuilt_cache/kexec ]; then
+            tar -xf "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" -C /tmp/build
+            cd "/tmp/build/kexec-tools-${KEXEC_VER}"
+            ./configure --host=aarch64-linux-gnu LDFLAGS="-static" --without-lzma --without-zlib
+            make -j"$(nproc)" build/sbin/kexec
+            cp build/sbin/kexec /tmp/prebuilt_cache/kexec
+            aarch64-linux-gnu-strip /tmp/prebuilt_cache/kexec
+          fi
+          cp /tmp/prebuilt_cache/kexec /tmp/rootfs/sbin/kexec
+          chmod +x /tmp/rootfs/sbin/kexec
+          file /tmp/rootfs/sbin/kexec
+
+      - name: Extraire Linux ${{ env.KERNEL_VER }} et compiler sun50i-h616-tv98.dtb
+        run: |
+          tar -xf "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" -C /tmp/build
+          KDIR="/tmp/build/linux-${KERNEL_VER}"
+          cp linux/dts/sun50i-h616-tv98.dts "$KDIR/arch/arm64/boot/dts/allwinner/"
+          grep -q 'sun50i-h616-tv98.dtb' "$KDIR/arch/arm64/boot/dts/allwinner/Makefile" || \
+            echo 'dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-tv98.dtb' >> "$KDIR/arch/arm64/boot/dts/allwinner/Makefile"
+          cd "$KDIR"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- allnoconfig
+          ./scripts/kconfig/merge_config.sh -m .config "$GITHUB_WORKSPACE/stage2/kernel/tv98_stage2.fragment"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- allwinner/sun50i-h616-tv98.dtb
+          ls -lh arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb
+
+      - name: Empaqueter initramfs + compiler noyau Stage-2 (Image AArch64)
+        run: |
+          KDIR="/tmp/build/linux-${KERNEL_VER}"
+          cp "$KDIR/arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb" /tmp/rootfs/etc/tv98.dtb
+          cp stage2/initramfs/init /tmp/rootfs/init
+          chmod +x /tmp/rootfs/init
+          (cd /tmp/rootfs && find . -print0 | cpio --null -ov --format=newc > /tmp/initramfs.cpio)
+          ls -lh /tmp/initramfs.cpio
+          cd "$KDIR"
+          ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "/tmp/initramfs.cpio"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image
+          ls -lh arch/arm64/boot/Image
+
+      - name: Assembler stage2.bin et verifier taille <= 15.5 MiB
+        run: |
+          KDIR="/tmp/build/linux-${KERNEL_VER}"
+          mkdir -p dist
+          cp "$KDIR/arch/arm64/boot/Image" dist/Image
+          cp "$KDIR/arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb" dist/sun50i-h616-tv98.dtb
+          cp stage2/trampoline/trampoline.bin dist/trampoline.bin
+          python3 stage2/pack_stage2.py \
+            --trampoline dist/trampoline.bin \
+            --kernel dist/Image \
+            --dtb dist/sun50i-h616-tv98.dtb \
+            --output dist/stage2.bin
+          (cd dist && sha256sum stage2.bin Image sun50i-h616-tv98.dtb trampoline.bin > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Tests en emulation reelle qemu-system-aarch64 (1. USB -> 2. SD -> 3. eMMC)
+        run: |
+          set -euo pipefail
+          # Creer deux disques virtuels FAT32 avec extlinux.conf (un USB, un SD)
+          make_boot_disk() {
+            local img="$1"
+            local label="$2"
+            truncate -s 32M "$img"
+            mkfs.vfat -F 16 -n "$label" "$img" >/dev/null
+            mmd -i "$img" ::/boot ::/boot/extlinux
+            printf 'DEFAULT linux\nLABEL linux\n  LINUX /boot/Image\n  APPEND console=ttyS0,115200 root=/dev/sda1\n' > /tmp/extlinux.conf
+            mcopy -i "$img" /tmp/extlinux.conf ::/boot/extlinux/extlinux.conf
+          }
+          make_boot_disk /tmp/usb_disk.img "TV98USB"
+          make_boot_disk /tmp/sd_disk.img  "TV98SD"
+
+          run_qemu() {
+            timeout 35 qemu-system-aarch64 \
+              -M virt -cpu cortex-a53 -m 512 \
+              -nographic -no-reboot \
+              -kernel dist/Image \
+              -append "console=ttyAMA0 tv98.qemu_test=1" \
+              "$@" 2>&1 || true
+          }
+
+          echo "=== TEST A : USB + SD branches -> doit choisir PRIORITE 1 (USB) ==="
+          OUT_A="$(run_qemu \
+            -device qemu-xhci,id=xhci \
+            -drive file=/tmp/usb_disk.img,if=none,format=raw,id=usbd \
+            -device usb-storage,bus=xhci.0,drive=usbd \
+            -device sdhci-pci \
+            -drive file=/tmp/sd_disk.img,if=none,format=raw,id=sdd \
+            -device sd-card,drive=sdd)"
+          echo "$OUT_A" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_A"
+          echo "$OUT_A" | grep -q 'QEMU_TEST_RESULT=SELECTED:USB:'
+
+          echo "=== TEST B : SD seule branchee (/dev/mmcblk0) -> doit choisir PRIORITE 2 (SD) ==="
+          OUT_B="$(run_qemu \
+            -device sdhci-pci \
+            -drive file=/tmp/sd_disk.img,if=none,format=raw,id=sdd \
+            -device sd-card,drive=sdd)"
+          echo "$OUT_B" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_B"
+          echo "$OUT_B" | grep -q 'QEMU_TEST_RESULT=SELECTED:SD:'
+
+          echo "=== TEST C : Ni USB ni SD -> doit choisir PRIORITE 3 (eMMC Android fallback) ==="
+          OUT_C="$(run_qemu)"
+          echo "$OUT_C" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_C"
+          echo "$OUT_C" | grep -q 'QEMU_TEST_RESULT=SELECTED:EMMC_ANDROID_FALLBACK'
+
+          echo "OK: TOUS LES TESTS DE PRIORITE 1. USB -> 2. SD -> 3. eMMC ONT REUSSI DANS QEMU AARCH64 !"
+
+      - name: Publier les artefacts Stage-2
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv98-stage2-build
+          path: dist/
+          retention-days: 30

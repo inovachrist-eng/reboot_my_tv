@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Mode 24h/24 (Couper l'interface)
+Comment=Coupe l'interface graphique pour liberer la RAM et faire tourner les scripts 24h/24
+Exec=sudo /usr/local/sbin/toggle-gui.sh headless
+Icon=system-shutdown
+Terminal=false
+Categories=System;Utility;

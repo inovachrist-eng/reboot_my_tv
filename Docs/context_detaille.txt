@@ -784,3 +784,29 @@ L’appareil `192.168.1.23:5555` est une **box/TV Android Allwinner H616** (`sun
 - **Wrapper ADB sécurisé** : `tools/adb_box.ps1` (bloque le téléphone personnel, impose `-s`, vérifie l'identité matérielle, scanne le sous-réseau en cas de changement d'IP, interdit `adb kill-server`).
 - **Ghidra 12.2** (`D:\CODAGE\tools\ghidra`, SHA-256 vérifié) + **Eclipse Temurin JDK 25** portable (`D:\CODAGE\tools\jdk-25`, SHA-256 vérifié) + lanceur `tools/ghidra_headless.ps1`.
 - **Socle Linux & CI** : `linux/scripts/toggle-gui.sh`, `network-autoreconnect.sh`, configs SSH/journald/watchdog/systemd, CI GitHub Actions (ShellCheck, PSScriptAnalyzer, audit dépôt, tests émulation ARM64 QEMU).
+
+---
+
+## 15. Mise à jour Jalon 1A (2026-12-10) — Reverse Engineering Ghidra 12.2 & Chaîne `1. USB → 2. SD → 3. eMMC`
+
+Voir le détail complet dans `Docs/GHIDRA_UBOOT_ANALYSIS.md`. Faits prouvés :
+- **Secure Boot matériel** : `/sys/class/sunxi_info/sys_info` confirme `sunxi_secure = secure` et `sunxi_rotpk = 0` (`key_info = 00000000`). La zone brute 0–36 Mio utilise **`TOC0.GLH`** (`0x2000`, `0x40000`, `sboot` 94 208 o @ `0x00020480`) + **`TOC1`** (`0xC00000`, `0x1004000`, 13 items dont BL31 `0x48000000`, OP-TEE `0x48600000`, U-Boot ARM32 Thumb-2 `0x4A000000`).
+- **Preuve exhaustive U-Boot** : table `_u_boot_list_2_cmd_*` (`0x4A0E327C`–`0x4A0E3A40`, 69 commandes). Confirmé absent : `usb`, `booti`, `ext4load`. Confirmé présent sans vérification AVB : `go` (`0x4A007120`), `sunxi_flash` (`0x4A00B4E4`), `mmc`, `fatload`, `sunxi_card0_probe`. `do_bootm` (`0x4A00716C`) impose le hook AVB `0x4A0067F4`.
+- **Bascule ARM32 → AArch64 via BL31** : `boot_jump_linux` (`0x4A001474`) appelle `0x4A000B58` (`smc #0` avec `r0=0x8000FF04`, `r1=kernel_entry`, `r2=dtb_addr`, `r3=1`).
+- **`env` (`mmcblk0p2`) et one-shot `boot_recovery`** : `env` non signée (CRC32 standard sur `0x20000` = 128 Kio, `0x01CB047D`). `misc_bootcmd_handler` (`0x4A003350`) efface immédiatement le flag RTC (`0x4A001E04(0)`) avant de lancer `boot_recovery`, offrant un test one-shot 100 % anti-brick.
+- **Noyau Android 4.9.170** (`/proc/config.gz`) : `CONFIG_KEXEC` absent (`CONFIG_MODULES=y`, `CONFIG_USB_EHCI_HCD=y`, `CONFIG_USB_STORAGE=y` présents).
+- **Architecture retenue** : Stage-2 dans la partition inutilisée `empty` (`mmcblk0p14`, 15,5 Mio) = Trampoline ARM32 (sonde USB/SD ; retour propre à Android si rien de branché ; sinon SMC `0x8000FF04`) → Mini-LinuxBoot AArch64 (`kexec`, priorité `1. USB → 2. SD → 3. eMMC`). Aucune modification de `TOC0`/`TOC1`/Android.
+
+---
+
+## 16. Mise à jour Étape 1 terminée (2026-12-10) — Stage-2 & Image USB Debian 12 ARM64 validés en CI
+
+- **Stage-2 (`run #48478083254`, vert)** : `stage2.bin` = 9 337 995 o (8,91 Mio ≤ 15,5 Mio, SHA-256 `F4B4929CA0B38184...`), 3/3 tests `qemu-system-aarch64` réussis (`1. USB /dev/sda` → `2. SD /dev/mmcblk0` → `3. eMMC fallback Android`). `env_phase1_recovery.img` (CRC32 `0x454B4CE7`) généré localement (one-shot `boot_recovery`, `bootcmd`/`boot_normal` 100 % stock).
+- **Image clé USB Debian 12 ARM64 (`run #48490164792`, vert)** :
+  - Tous les correctifs V1 de l'audit appliqués (H4, H7, H9–H14, H16–H17) + étape bloquante `Validate` 100 % verte.
+  - Noyau `linux-image-6.12.95+deb12-arm64` figé (`apt-mark hold`), pilotes H616/USB/MMC confirmés dans `kernel.config` + `initrd.img` (1 743 entrées).
+  - Démarrage V1 en `multi-user.target` (XFCE/LightDM activable via `toggle-gui.sh`), `visudo -c` OK sans `NOPASSWD: ALL`, zéro `ssh_host_*`, `machine-id` vide (régénérés au 1er boot).
+  - Taille mesurée : `TV98BOOT` 72 Mio / 253 Mio, `TV98ROOT` 1,1 Go / 2,2 Go, archive `tv98-debian-arm64-usb.img.xz` = **297 Mo** (`SHA-256 = 84EB10987834849E2F461F6CB619969C21AE4991E96F3C59E50C2BA023A4543B`).
+- **Réseau réel de la box** : connectée en Wi-Fi (`wlan0`, SeekWave `skw`/`skw_sdio`), `eth0` DOWN ; 178 firmwares `/vendor/etc/firmware/` sauvegardés localement dans `backups/tv98_stock/vendor_firmware/` (hors Git).
+
+

@@ -18,10 +18,11 @@ backups/tv98_stock/
 # Etat local reseau/appareil (IP dynamique, serial, identifiants)
 tools/box_state.json
 
-# Projets et caches Ghidra
+# Projets et caches Ghidra / extractions reverse engineering locales
 *.gpr
 *.rep/
 ghidra_projects/
+scratch_re/
 
 # OS / Editeurs / Temporaires
 .DS_Store
