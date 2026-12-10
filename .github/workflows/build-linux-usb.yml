@@ -22,13 +22,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Installer outils build ARM64, debootstrap et QEMU
+      - name: Configurer QEMU binfmt (aarch64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Installer outils build ARM64 et debootstrap
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             build-essential bc bison flex libelf-dev libssl-dev \
-            device-tree-compiler debootstrap qemu-user-static binfmt-support \
+            device-tree-compiler debootstrap \
             parted dosfstools e2fsprogs xz-utils curl kmod
 
       - name: Cache sources Linux ${{ env.KERNEL_VER }}
@@ -64,7 +69,6 @@ jobs:
           ROOTFS="/tmp/tv98_rootfs"
           sudo mkdir -p "$ROOTFS"
           sudo debootstrap --arch=arm64 --foreign bookworm "$ROOTFS" http://deb.debian.org/debian
-          sudo cp /usr/bin/qemu-aarch64-static "$ROOTFS/usr/bin/"
           sudo chroot "$ROOTFS" /debootstrap/debootstrap --second-stage
 
           # Configurer APT (main + non-free-firmware) et installer interface TV legere + outils 24/24
@@ -155,7 +159,6 @@ jobs:
           EOF
 
           sudo umount "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev"
-          sudo rm -f "$ROOTFS/usr/bin/qemu-aarch64-static"
 
       - name: Creer l'image disque USB bootable (FAT32 TV98BOOT + ext4 TV98ROOT)
         run: |
