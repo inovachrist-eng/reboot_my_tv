@@ -106,64 +106,11 @@ if ($bootPart -and $bootPart.DriveLetter) {
     }
 
     if ($SetLocalPassword) {
-        $sec = Read-Host "Mot de passe local pour l'utilisateur 'tvbox' (console + sudo)" -AsSecureString
-        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-        try {
-            $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
-            $pyHash = @'
-import hashlib, secrets, sys
-# SHA-512 crypt ($6$) pur Python compatible chpasswd -e (glibc)
-B64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-def sha512_crypt(pw: str, salt: str) -> str:
-    p = pw.encode("utf-8")
-    s = salt.encode("ascii")[:16]
-    b = hashlib.sha512(p + s + p).digest()
-    a_ctx = hashlib.sha512(p + s)
-    plen = len(p)
-    while plen > 64:
-        a_ctx.update(b)
-        plen -= 64
-    a_ctx.update(b[:plen])
-    n = len(p)
-    while n > 0:
-        a_ctx.update(b if (n & 1) else p)
-        n >>= 1
-    a = a_ctx.digest()
-    dp_ctx = hashlib.sha512()
-    for _ in range(len(p)): dp_ctx.update(p)
-    dp = dp_ctx.digest()
-    p_seq = (dp * ((len(p) // 64) + 1))[:len(p)]
-    ds_ctx = hashlib.sha512()
-    for _ in range(16 + a[0]): ds_ctx.update(s)
-    ds = ds_ctx.digest()
-    s_seq = (ds * ((len(s) // 64) + 1))[:len(s)]
-    c = a
-    for i in range(5000):
-        ctx = hashlib.sha512()
-        ctx.update(p_seq if (i & 1) else c)
-        if i % 3: ctx.update(s_seq)
-        if i % 7: ctx.update(p_seq)
-        ctx.update(c if (i & 1) else p_seq)
-        c = ctx.digest()
-    def enc(b2, b1, b0, n):
-        v = (b2 << 16) | (b1 << 8) | b0
-        return "".join(B64[(v >> (6 * k)) & 0x3f] for k in range(n))
-    order = [(0,21,42),(22,43,1),(44,2,23),(3,24,45),(25,46,4),(47,5,26),(6,27,48),(28,49,7),(50,8,29),(9,30,51),(31,52,10),(53,11,32),(12,33,54),(34,55,13),(56,14,35),(15,36,57),(37,58,16),(59,17,38),(18,39,60),(40,61,19),(62,20,41)]
-    out = "".join(enc(c[i], c[j], c[k], 4) for i, j, k in order) + enc(0, 0, c[63], 2)
-    return f"$6${s.decode('ascii')}${out}"
-pw = sys.stdin.read().rstrip("\r\n")
-salt = "".join(secrets.choice(B64) for _ in range(16))
-print("tvbox:" + sha512_crypt(pw, salt))
-'@
-            $hashLine = ($plain | & python -c $pyHash).Trim()
-            if ($LASTEXITCODE -ne 0 -or $hashLine -notmatch '^tvbox:\$6\$') {
-                throw "Echec generation hash SHA-512."
-            }
-            $hashDest = "$($bootPart.DriveLetter):\tv98_passwd_hash"
-            [System.IO.File]::WriteAllText($hashDest, "$hashLine`n", (New-Object System.Text.UTF8Encoding($false)))
-            Write-Host "Hash SHA-512 local depose dans $hashDest (applique puis supprime au 1er boot)."
-        } finally {
-            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        $hashScript = Join-Path $PSScriptRoot 'gen_passwd_hash.py'
+        $hashDest = "$($bootPart.DriveLetter):\tv98_passwd_hash"
+        & python $hashScript --user tvbox --out $hashDest
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $hashDest)) {
+            throw "Echec generation hash SHA-512 dans $hashDest."
         }
     }
 }
