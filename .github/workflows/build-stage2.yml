@@ -176,13 +176,17 @@ jobs:
             -device qemu-xhci,id=xhci \
             -drive file=/tmp/usb_disk.img,if=none,format=raw,id=usbd \
             -device usb-storage,bus=xhci.0,drive=usbd \
-            -drive file=/tmp/sd_disk.img,if=virtio,format=raw)"
+            -device sdhci-pci \
+            -drive file=/tmp/sd_disk.img,if=none,format=raw,id=sdd \
+            -device sd-card,drive=sdd)"
           echo "$OUT_A" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_A"
           echo "$OUT_A" | grep -q 'QEMU_TEST_RESULT=SELECTED:USB:'
 
-          echo "=== TEST B : SD seule branchee -> doit choisir PRIORITE 2 (SD) ==="
+          echo "=== TEST B : SD seule branchee (/dev/mmcblk0) -> doit choisir PRIORITE 2 (SD) ==="
           OUT_B="$(run_qemu \
-            -drive file=/tmp/sd_disk.img,if=virtio,format=raw)"
+            -device sdhci-pci \
+            -drive file=/tmp/sd_disk.img,if=none,format=raw,id=sdd \
+            -device sd-card,drive=sdd)"
           echo "$OUT_B" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_B"
           echo "$OUT_B" | grep -q 'QEMU_TEST_RESULT=SELECTED:SD:'
 
