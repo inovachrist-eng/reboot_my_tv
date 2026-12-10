@@ -1,0 +1,212 @@
+﻿{
+    "schema_version":  1,
+    "device_soc":  "Allwinner H616 (sun50iw9p1)",
+    "emmc_total_sectors":  30777344,
+    "sector_size_bytes":  512,
+    "generated_at_utc":  "2026-12-10T04:05:32.4003038Z",
+    "note":  "Manifest sans donnees sensibles (aucun serial, adresse MAC ou cle DRM). Les dumps binaires sont conserves localement dans 2 emplacements hors Git.",
+    "excluded_large_partitions":  [
+                                      {
+                                          "partition":  "mmcblk0p4 (super)",
+                                          "size_bytes":  2147483648,
+                                          "reason":  "A sauvegarder avant toute ecriture eMMC (-IncludeSuper)"
+                                      },
+                                      {
+                                          "partition":  "mmcblk0p7 (cache)",
+                                          "size_bytes":  1073741824,
+                                          "reason":  "Recree automatiquement par recovery"
+                                      },
+                                      {
+                                          "partition":  "mmcblk0p14 (empty)",
+                                          "size_bytes":  16252928,
+                                          "reason":  "Partition vide"
+                                      },
+                                      {
+                                          "partition":  "mmcblk0p17 (UDISK)",
+                                          "size_bytes":  12230573056,
+                                          "reason":  "Userdata Android, recree par factory reset"
+                                      }
+                                  ],
+    "files":  [
+                  {
+                      "filename":  "tv98-boot0.img",
+                      "partition":  "mmcblk0boot0",
+                      "start_sector":  0,
+                      "size_bytes":  4194304,
+                      "sha256":  "BB9F8DF61474D25E71FA00722318CD387396CA1736605E1248821CC0DE3D3AF8",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T03:02:06.4567102Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-boot1.img",
+                      "partition":  "mmcblk0boot1",
+                      "start_sector":  0,
+                      "size_bytes":  4194304,
+                      "sha256":  "BB9F8DF61474D25E71FA00722318CD387396CA1736605E1248821CC0DE3D3AF8",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T03:02:09.5565462Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-bootloader.img",
+                      "partition":  "mmcblk0p1",
+                      "start_sector":  73728,
+                      "size_bytes":  33554432,
+                      "sha256":  "E06ADED598AB44D3B58AB1C165CB43ABE1C57C9A8191D790169A7A93E55A5992",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T03:00:04.3865031Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-env.img",
+                      "partition":  "mmcblk0p2",
+                      "start_sector":  139264,
+                      "size_bytes":  16777216,
+                      "sha256":  "0CD4D1127A8FA73D9D8AA4C4F4C693885AE98176C6685155CEDC73EC5E85A3FE",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T03:00:18.9113075Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-boot.img",
+                      "partition":  "mmcblk0p3",
+                      "start_sector":  172032,
+                      "size_bytes":  33554432,
+                      "sha256":  "C5FE2C284F4EDD280B67337FF6DF07F30BAF4328A2EAD9F33E61E8575BBFEFC2",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T03:00:34.7757048Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-recovery.img",
+                      "partition":  "mmcblk0p6",
+                      "start_sector":  4464640,
+                      "size_bytes":  33554432,
+                      "sha256":  "298E9B843A6F41E5EBAF108891B8F30C954797840369AFC9139822BC0D85CC75",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T03:00:54.8800012Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-vbmeta.img",
+                      "partition":  "mmcblk0p8",
+                      "start_sector":  6627328,
+                      "size_bytes":  16777216,
+                      "sha256":  "28962BD7A38270359ECB493D06DADD8E351E52DCFBAD675E6296D3A603CA2883",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T03:01:15.6790413Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-running.dtb",
+                      "partition":  "sysfs-fdt",
+                      "start_sector":  null,
+                      "size_bytes":  129408,
+                      "sha256":  "BF9797ED1986B2745D5D550F3AE6F5659D38CC2555217D79583DDFE806983EB0",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T02:01:24.6264443Z",
+                      "method":  "legacy-verified-sha256"
+                  },
+                  {
+                      "filename":  "tv98-preboot-clean.img",
+                      "partition":  "mmcblk0-raw-0..36MiB",
+                      "start_sector":  0,
+                      "size_bytes":  37748736,
+                      "sha256":  "FF4690E6A58FB057E72B6B8076166FE30BA871BB75DFEB4F350D9BA37603EE20",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:03:02.1405221Z",
+                      "method":  "adb-exec-out-dd-clean"
+                  },
+                  {
+                      "filename":  "tv98-gpt-backup.img",
+                      "partition":  "mmcblk0-gpt-backup",
+                      "start_sector":  30777310,
+                      "size_bytes":  17408,
+                      "sha256":  "8F170463397E73C6B2DF10A6C7DAFA5EBAE200084EFBBEA754D498629D21BF7F",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:03:13.7545246Z",
+                      "method":  "adb-exec-out-dd-clean"
+                  },
+                  {
+                      "filename":  "tv98-misc.img",
+                      "partition":  "mmcblk0p5",
+                      "start_sector":  4431872,
+                      "size_bytes":  16777216,
+                      "sha256":  "080ACF35A507AC9849CFCBA47DC2AD83E01B75663A516279C8B9D243B719643E",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:03:25.1852375Z",
+                      "method":  "adb-exec-out-cat"
+                  },
+                  {
+                      "filename":  "tv98-vbmeta_system.img",
+                      "partition":  "mmcblk0p9",
+                      "start_sector":  6660096,
+                      "size_bytes":  16777216,
+                      "sha256":  "6742F1F796429C149EC141201FB672970057E27FFC7CD9C1C36F41C927EC590C",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:03:38.8069655Z",
+                      "method":  "adb-exec-out-cat"
+                  },
+                  {
+                      "filename":  "tv98-vbmeta_vendor.img",
+                      "partition":  "mmcblk0p10",
+                      "start_sector":  6692864,
+                      "size_bytes":  16777216,
+                      "sha256":  "BA568CAE675D0714ABDE85356C85903ED927D0E34E279F9F5EAB577BDF1FC17A",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:03:53.4102836Z",
+                      "method":  "adb-exec-out-cat"
+                  },
+                  {
+                      "filename":  "tv98-metadata.img",
+                      "partition":  "mmcblk0p11",
+                      "start_sector":  6725632,
+                      "size_bytes":  16777216,
+                      "sha256":  "A1E3DF446D349F48099B9EEB1E053B6FF7C62DB62F0DE3436324DA6D82C573F3",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:04:07.8491696Z",
+                      "method":  "adb-exec-out-cat"
+                  },
+                  {
+                      "filename":  "tv98-private.img",
+                      "partition":  "mmcblk0p12",
+                      "start_sector":  6758400,
+                      "size_bytes":  16777216,
+                      "sha256":  "080ACF35A507AC9849CFCBA47DC2AD83E01B75663A516279C8B9D243B719643E",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:04:21.4122157Z",
+                      "method":  "adb-exec-out-cat"
+                  },
+                  {
+                      "filename":  "tv98-frp.img",
+                      "partition":  "mmcblk0p13",
+                      "start_sector":  6791168,
+                      "size_bytes":  524288,
+                      "sha256":  "804065C78CFBAD280C3EE67A9A63F66B57DFA160FF81CE919EEA5A1A8E9D7A11",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:04:29.7358929Z",
+                      "method":  "adb-exec-out-cat"
+                  },
+                  {
+                      "filename":  "tv98-media_data.img",
+                      "partition":  "mmcblk0p15",
+                      "start_sector":  6823936,
+                      "size_bytes":  16777216,
+                      "sha256":  "080ACF35A507AC9849CFCBA47DC2AD83E01B75663A516279C8B9D243B719643E",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:04:52.1879703Z",
+                      "method":  "adb-exec-out-cat"
+                  },
+                  {
+                      "filename":  "tv98-reserve0.img",
+                      "partition":  "mmcblk0p16",
+                      "start_sector":  6856704,
+                      "size_bytes":  16777216,
+                      "sha256":  "1963D9D40AF6FEB58D6826EBCCF53ABD27EA3DF05694F11B950A9C6F89B360CF",
+                      "verified_live":  true,
+                      "captured_at":  "2026-12-10T04:05:25.8094067Z",
+                      "method":  "adb-exec-out-cat"
+                  }
+              ]
+}
