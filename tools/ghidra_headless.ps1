@@ -25,5 +25,6 @@ if (-not (Test-Path $headlessBat)) {
 $env:JAVA_HOME = $jdkHome
 $env:PATH = "$(Join-Path $jdkHome 'bin');$env:PATH"
 
-& $headlessBat @GhidraArgs
+# Evite le 'pause' de launch.bat quand cmd.exe est appele avec /c depuis PowerShell
+"" | & $headlessBat @GhidraArgs
 exit $LASTEXITCODE

@@ -52,7 +52,7 @@ function Assert-SafeTarget {
     }
 }
 
-function Assert-SafeArgs {
+function Assert-SafeArgument {
     param([string[]]$Arguments)
 
     if (-not $Arguments) { return }
@@ -96,10 +96,11 @@ function Save-BoxState {
         lastVerified = (Get-Date).ToString('o')
         identity     = $Identity
     }
-    $state | ConvertTo-Json -Depth 4 | Set-Content -Path $script:StateFile -Encoding UTF8
+    $json = $state | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText($script:StateFile, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-function Get-ConnectedTcpTargets {
+function Get-ConnectedTcpTarget {
     $lines = & $script:AdbExe devices 2>$null
     $targets = @()
     foreach ($line in $lines) {
@@ -191,7 +192,7 @@ function Find-BoxOnSubnet {
                     $openTargets += "$($t.IP):$Port"
                 }
             } catch {
-                # Ignore closed/refused ports
+                Write-Verbose "Port ferme/refuse sur $($t.IP): $_"
             } finally {
                 $t.Client.Close()
             }
@@ -227,7 +228,7 @@ function Resolve-VerifiedBox {
     for ($attempt = 1; $attempt -le $Retries; $attempt++) {
         if (-not $ForceDiscover) {
             # 1. Verifier les cibles TCP deja connectees
-            $connected = Get-ConnectedTcpTargets
+            $connected = Get-ConnectedTcpTarget
             foreach ($cand in ($candidates + ($connected | Where-Object { $candidates -notcontains $_ }))) {
                 Assert-SafeTarget -Candidate $cand
                 if ($connected -notcontains $cand) {
@@ -263,7 +264,7 @@ function Resolve-VerifiedBox {
 if ($Target) {
     Assert-SafeTarget -Candidate $Target
 }
-Assert-SafeArgs -Arguments $AdbArgs
+Assert-SafeArgument -Arguments $AdbArgs
 
 if (-not (Test-Path $script:AdbExe)) {
     throw "adb.exe introuvable a '$script:AdbExe'."

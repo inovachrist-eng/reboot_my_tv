@@ -76,16 +76,17 @@ jobs:
           $results = Invoke-ScriptAnalyzer -Path .\tools -Recurse -Severity Error,Warning -ExcludeRule PSUseShouldProcessForStateChangingFunctions,PSAvoidUsingWriteHost
           if ($results) {
             $results | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize
-            $errors = $results | Where-Object { $_.Severity -eq 'Error' }
-            if ($errors) { exit 1 }
+            exit 1
           }
-          Write-Host "OK: PSScriptAnalyzer termine."
+          Write-Host "OK: PSScriptAnalyzer termine (0 erreur, 0 warning)."
 
       - name: Test unitaire sécurité blocage téléphone dans adb_box.ps1
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\adb_box.ps1 -Target "V4O7FQ7XKNYLKRO7" -CheckOnly 2>&1
-          if ($LASTEXITCODE -eq 0) {
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -eq 0) {
             Write-Error "ECHEC SECURITE: adb_box.ps1 n'a pas bloque le telephone personnel !"
             exit 1
           }
@@ -93,7 +94,7 @@ jobs:
             Write-Error "Message de blocage securite attendu absent: $out"
             exit 1
           }
-          Write-Host "OK: Le serial interdit est bien bloque avant tout appel ADB."
+          Write-Host "OK: Le serial interdit est bien bloque avant tout appel ADB (exit=$exitCode)."
 
   arm64-emulation-test:
     name: Tests en émulation ARM64 (QEMU)

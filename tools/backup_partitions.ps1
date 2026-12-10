@@ -82,7 +82,7 @@ function Save-BoxStream {
     Move-Item -Path $tmpPath -Destination $DestPath
 }
 
-function Ensure-MirrorCopy {
+function Sync-MirrorCopy {
     param(
         [Parameter(Mandatory)][string]$SourcePath,
         [Parameter(Mandatory)][string]$MirrorDir,
@@ -157,7 +157,7 @@ foreach ($spec in $Specs) {
         throw "SHA-256 MISMATCH pour $($spec.Name): local=$localSha vs box=$remoteSha"
     }
 
-    Ensure-MirrorCopy -SourcePath $primaryPath -MirrorDir $MirrorBackupDir -ExpectedSha256 $localSha
+    Sync-MirrorCopy -SourcePath $primaryPath -MirrorDir $MirrorBackupDir -ExpectedSha256 $localSha
 
     $entries += [ordered]@{
         filename       = $spec.Name
@@ -189,9 +189,10 @@ $manifest = [ordered]@{
 }
 
 $json = $manifest | ConvertTo-Json -Depth 5
-$json | Set-Content -Path (Join-Path $PrimaryBackupDir 'MANIFEST.json') -Encoding UTF8
-$json | Set-Content -Path (Join-Path $MirrorBackupDir 'MANIFEST.json') -Encoding UTF8
-$json | Set-Content -Path $RepoManifestPath -Encoding UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $PrimaryBackupDir 'MANIFEST.json'), $json, $utf8NoBom)
+[System.IO.File]::WriteAllText((Join-Path $MirrorBackupDir 'MANIFEST.json'), $json, $utf8NoBom)
+[System.IO.File]::WriteAllText($RepoManifestPath, $json, $utf8NoBom)
 
 Write-Host ""
 Write-Host "TERMINE : $($entries.Count) fichiers verifies (taille + SHA-256 live) et copies dans 2 emplacements."
