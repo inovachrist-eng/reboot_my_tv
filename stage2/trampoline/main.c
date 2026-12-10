@@ -223,12 +223,14 @@ static void busy_wait_s(uint32_t seconds)
     }
 }
 
-static void fail_and_hold(const char *msg)
+/* Code d'erreur encode aussi dans la DUREE de l'attente (lisible sans ecran : delai Android = baseline + 20 s + 5 s x code) */
+static void fail_and_hold(uint32_t code, const char *msg)
 {
     fb_status_bar(1280U, 0xFFFF2222U);
     say_err(msg);
-    say_err("\n>>> Retour a Android dans 45 s (photographiez l'ecran) <<<\n");
-    busy_wait_s(45U);
+    say_hex("CODE ERREUR = ", code);
+    say_err(">>> Retour a Android dans quelques dizaines de secondes <<<\n");
+    busy_wait_s(20U + 5U * code);
 }
 
 /* ------------------------------------------------------------------ Utils */
@@ -322,19 +324,19 @@ int trampoline_main(uint32_t self_base)
     say_hex("[12] crc attendu   = ", hdr->payload_crc32);
 
     if (hdr->magic0 != STAGE2_MAGIC_0 || hdr->magic1 != STAGE2_MAGIC_1) {
-        fail_and_hold("ERREUR: magic TV98STG2 invalide (partition 'empty' mal lue ?)\n");
+        fail_and_hold(1U, "ERREUR: magic TV98STG2 invalide (partition 'empty' mal lue ?)\n");
         return 0;
     }
 
     if (hdr->kernel_size == 0U || hdr->kernel_size > MAX_KERNEL_SIZE ||
         hdr->dtb_size == 0U || hdr->dtb_size > MAX_DTB_SIZE) {
-        fail_and_hold("ERREUR: tailles kernel/dtb invalides\n");
+        fail_and_hold(2U, "ERREUR: tailles kernel/dtb invalides\n");
         return 0;
     }
 
     uint32_t payload_end = hdr->dtb_off + hdr->dtb_size;
     if (payload_end <= hdr->kernel_off) {
-        fail_and_hold("ERREUR: layout payload invalide\n");
+        fail_and_hold(3U, "ERREUR: layout payload invalide\n");
         return 0;
     }
 
@@ -343,7 +345,7 @@ int trampoline_main(uint32_t self_base)
     uint32_t calc_crc = crc32_calc(payload_ptr, payload_len);
     say_hex("[13] crc calcule   = ", calc_crc);
     if (calc_crc != hdr->payload_crc32) {
-        fail_and_hold("ERREUR: CRC32 payload different (lecture partition incomplete ?)\n");
+        fail_and_hold(4U, "ERREUR: CRC32 payload different (lecture partition incomplete ?)\n");
         return 0;
     }
 
@@ -364,7 +366,7 @@ int trampoline_main(uint32_t self_base)
     say_hex("[15] Image+0x38    = ", arm_magic);
     say_hex("[16] DTB[0]        = ", fdt_magic);
     if (arm_magic != 0x644D5241U || fdt_magic != 0xEDFE0DD0U) {
-        fail_and_hold("ERREUR: copie en RAM incoherente (magic Image/DTB absent)\n");
+        fail_and_hold(5U, "ERREUR: copie en RAM incoherente (magic Image/DTB absent)\n");
         return 0;
     }
 
@@ -372,13 +374,13 @@ int trampoline_main(uint32_t self_base)
     fb_status_bar(1280U, 0xFF00CC44U);
     say("[17] Appel BL31 SMC 0x8000FF04 -> AArch64...\n");
     say("     Si cet ecran reste fige : Linux Stage-2 plante tres tot\n");
-    busy_wait_s(8U); /* laisse le temps de photographier avant la bascule */
+    busy_wait_s(2U);
 
     uint32_t ret = jump_aarch64_via_bl31(KERNEL_LOAD_ADDR, DTB_LOAD_ADDR);
 
     /* Si on arrive ici, BL31 a REFUSE le saut et nous a rendu la main */
     fb_status_bar(1280U, 0xFFFF2222U);
     say_hex("[18] SMC revenu, r0 = ", ret);
-    fail_and_hold("ERREUR: BL31 n'a pas lance le noyau (SMC retourne)\n");
+    fail_and_hold(6U, "ERREUR: BL31 n'a pas lance le noyau (SMC retourne)\n");
     return 0;
 }
