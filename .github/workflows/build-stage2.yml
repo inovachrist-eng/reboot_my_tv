@@ -47,17 +47,18 @@ jobs:
             exit 1
           fi
 
-      - name: Cache sources Linux, BusyBox et kexec-tools
+      - name: Cache sources et binaires statiques (Linux, BusyBox, kexec)
         uses: actions/cache@v4
         with:
           path: |
             /tmp/src_cache
-          key: tv98-src-${{ env.KERNEL_VER }}-${{ env.BUSYBOX_VER }}-${{ env.KEXEC_VER }}
+            /tmp/prebuilt_cache
+          key: tv98-src-v2-${{ env.KERNEL_VER }}-${{ env.BUSYBOX_VER }}-${{ env.KEXEC_VER }}
           save-always: true
 
       - name: Telecharger sources Linux ${{ env.KERNEL_VER }}, BusyBox et kexec-tools
         run: |
-          mkdir -p /tmp/src_cache
+          mkdir -p /tmp/src_cache /tmp/prebuilt_cache
           if [ ! -f "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" ]; then
             curl -L --fail --retry 3 -o "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" \
               "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
@@ -71,26 +72,35 @@ jobs:
               "https://cdn.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-${KEXEC_VER}.tar.xz"
           fi
 
-      - name: Compiler BusyBox statique (aarch64)
+      - name: Compiler (ou reutiliser du cache) BusyBox statique (aarch64)
         run: |
           mkdir -p /tmp/build /tmp/rootfs/{bin,sbin,etc,proc,sys,dev,mnt/probe,mnt/root,usr/bin,usr/sbin}
-          tar -xf "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" -C /tmp/build
-          cd "/tmp/build/busybox-${BUSYBOX_VER}"
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-          sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
-          sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
-          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CONFIG_PREFIX=/tmp/rootfs install
+          if [ ! -f /tmp/prebuilt_cache/rootfs_busybox.tar ]; then
+            tar -xf "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" -C /tmp/build
+            cd "/tmp/build/busybox-${BUSYBOX_VER}"
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+            sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+            sed -i 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
+            make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+            make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CONFIG_PREFIX=/tmp/rootfs install
+            tar -cf /tmp/prebuilt_cache/rootfs_busybox.tar -C /tmp/rootfs .
+          else
+            tar -xf /tmp/prebuilt_cache/rootfs_busybox.tar -C /tmp/rootfs
+          fi
           file /tmp/rootfs/bin/busybox
 
-      - name: Compiler kexec-tools statique (aarch64)
+      - name: Compiler (ou reutiliser du cache) kexec-tools statique (aarch64)
         run: |
-          tar -xf "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" -C /tmp/build
-          cd "/tmp/build/kexec-tools-${KEXEC_VER}"
-          ./configure --host=aarch64-linux-gnu LDFLAGS="-static" --without-lzma --without-zlib
-          make -j"$(nproc)" build/sbin/kexec
-          cp build/sbin/kexec /tmp/rootfs/sbin/kexec
-          aarch64-linux-gnu-strip /tmp/rootfs/sbin/kexec
+          if [ ! -f /tmp/prebuilt_cache/kexec ]; then
+            tar -xf "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" -C /tmp/build
+            cd "/tmp/build/kexec-tools-${KEXEC_VER}"
+            ./configure --host=aarch64-linux-gnu LDFLAGS="-static" --without-lzma --without-zlib
+            make -j"$(nproc)" build/sbin/kexec
+            cp build/sbin/kexec /tmp/prebuilt_cache/kexec
+            aarch64-linux-gnu-strip /tmp/prebuilt_cache/kexec
+          fi
+          cp /tmp/prebuilt_cache/kexec /tmp/rootfs/sbin/kexec
+          chmod +x /tmp/rootfs/sbin/kexec
           file /tmp/rootfs/sbin/kexec
 
       - name: Extraire Linux ${{ env.KERNEL_VER }} et compiler sun50i-h616-tv98.dtb
