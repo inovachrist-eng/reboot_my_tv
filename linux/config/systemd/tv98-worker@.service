@@ -1,0 +1,21 @@
+[Unit]
+Description=Service 24/24 TV98 (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tvbox
+WorkingDirectory=/opt/scripts/%i
+ExecStart=/opt/scripts/%i/run.sh
+Restart=always
+RestartSec=5s
+StartLimitIntervalSec=120s
+StartLimitBurst=10
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tv98-%i
+
+[Install]
+WantedBy=multi-user.target

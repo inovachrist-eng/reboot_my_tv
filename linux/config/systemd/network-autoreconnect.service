@@ -1,0 +1,14 @@
+[Unit]
+Description=Verification et reconnexion reseau automatique (TV98 24/24)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/network-autoreconnect.sh
+Restart=on-failure
+RestartSec=30s
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
