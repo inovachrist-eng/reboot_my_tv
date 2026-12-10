@@ -1,0 +1,213 @@
+name: Build Image Cle USB Linux (Debian 12 ARM64 + XFCE TV + Mode 24/24)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "feature/**"]
+    paths:
+      - "linux/**"
+      - ".github/workflows/build-linux-usb.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-usb-image:
+    name: Build Debian 12 ARM64 USB Image (TV98 H616)
+    runs-on: ubuntu-latest
+    env:
+      KERNEL_VER: "6.12.11"
+      IMG_SIZE_MB: "2600"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Installer outils build ARM64, debootstrap et QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            build-essential bc bison flex libelf-dev libssl-dev \
+            device-tree-compiler debootstrap qemu-user-static binfmt-support \
+            parted dosfstools e2fsprogs xz-utils curl kmod
+
+      - name: Cache sources Linux ${{ env.KERNEL_VER }}
+        uses: actions/cache@v4
+        with:
+          path: /tmp/src_cache
+          key: tv98-linux-src-${{ env.KERNEL_VER }}
+          save-always: true
+
+      - name: Telecharger et compiler noyau complet H616 + modules + DTB
+        run: |
+          mkdir -p /tmp/src_cache /tmp/kbuild /tmp/kmod
+          if [ ! -f "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" ]; then
+            curl -L --fail --retry 3 -o "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" \
+              "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
+          fi
+          tar -xf "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" -C /tmp/kbuild
+          KDIR="/tmp/kbuild/linux-${KERNEL_VER}"
+          cp linux/dts/sun50i-h616-tv98.dts "$KDIR/arch/arm64/boot/dts/allwinner/"
+          grep -q 'sun50i-h616-tv98.dtb' "$KDIR/arch/arm64/boot/dts/allwinner/Makefile" || \
+            echo 'dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-tv98.dtb' >> "$KDIR/arch/arm64/boot/dts/allwinner/Makefile"
+          cd "$KDIR"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/kconfig/merge_config.sh -m .config "$GITHUB_WORKSPACE/linux/kernel/tv98_full.fragment"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image allwinner/sun50i-h616-tv98.dtb modules
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=/tmp/kmod modules_install
+          ls -lh arch/arm64/boot/Image arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb
+
+      - name: Construire rootfs Debian 12 Bookworm ARM64 (XFCE leger TV + Mode 24/24)
+        run: |
+          set -euo pipefail
+          ROOTFS="/tmp/tv98_rootfs"
+          sudo mkdir -p "$ROOTFS"
+          sudo debootstrap --arch=arm64 --foreign bookworm "$ROOTFS" http://deb.debian.org/debian
+          sudo cp /usr/bin/qemu-aarch64-static "$ROOTFS/usr/bin/"
+          sudo chroot "$ROOTFS" /debootstrap/debootstrap --second-stage
+
+          # Configurer APT (main + non-free-firmware) et installer interface TV legere + outils 24/24
+          sudo tee "$ROOTFS/etc/apt/sources.list" >/dev/null <<'EOF'
+          deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
+          deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
+          deb http://security.debian.org/debian-security bookworm-security main contrib non-free non-free-firmware
+          EOF
+
+          sudo mount --bind /dev "$ROOTFS/dev"
+          sudo mount --bind /proc "$ROOTFS/proc"
+          sudo mount --bind /sys "$ROOTFS/sys"
+
+          sudo chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends \
+              systemd systemd-sysv udev dbus sudo locales tzdata ca-certificates \
+              openssh-server network-manager avahi-daemon iputils-ping curl git htop nano \
+              cloud-guest-utils e2fsprogs dosfstools zram-tools ufw python3 \
+              xserver-xorg-core xserver-xorg-video-fbdev xserver-xorg-input-libinput \
+              lightdm lightdm-gtk-greeter xfce4-session xfwm4 xfdesktop4 xfce4-panel \
+              xfce4-terminal xfce4-settings thunar mousepad xinit fonts-dejavu-core \
+              adwaita-icon-theme-full policykit-1
+
+            echo "tv98" > /etc/hostname
+            printf "127.0.0.1 localhost\n127.0.1.1 tv98\n" > /etc/hosts
+            sed -i "s/^# *fr_FR.UTF-8/fr_FR.UTF-8/" /etc/locale.gen
+            sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen
+            locale-gen
+            echo "LANG=fr_FR.UTF-8" > /etc/default/locale
+
+            # Utilisateur tvbox (aucun mot de passe en dur : SSH par cle uniquement, autologin TV local)
+            useradd -m -s /bin/bash -G sudo,video,audio,netdev,plugdev tvbox
+            passwd -l root
+            passwd -l tvbox
+            echo "tvbox ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/tv98-tvbox
+            chmod 440 /etc/sudoers.d/tv98-tvbox
+
+            # Autologin LightDM pour usage TV immediat
+            mkdir -p /etc/lightdm/lightdm.conf.d
+            cat <<LIGHTDM > /etc/lightdm/lightdm.conf.d/50-tv98-autologin.conf
+            [Seat:*]
+            autologin-user=tvbox
+            autologin-user-timeout=0
+            user-session=xfce
+            LIGHTDM
+
+            # ZRAM 50% en LZ4 pour fluidite sur 2 Gio RAM
+            cat <<ZRAM > /etc/default/zramswap
+            ALGO=lz4
+            PERCENT=50
+            PRIORITY=100
+            ZRAM
+
+            # Demarrage par defaut en mode graphique (basculable en 1 geste via toggle-gui.sh)
+            systemctl set-default graphical.target
+            systemctl enable ssh NetworkManager avahi-daemon zramswap
+
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+          '
+
+          # Installer modules noyau + scripts/configs du depot
+          sudo cp -a /tmp/kmod/lib/modules "$ROOTFS/lib/"
+          sudo install -m 755 linux/scripts/toggle-gui.sh "$ROOTFS/usr/local/sbin/toggle-gui.sh"
+          sudo install -m 755 linux/scripts/network-autoreconnect.sh "$ROOTFS/usr/local/sbin/network-autoreconnect.sh"
+          sudo install -m 755 linux/scripts/tv98-firstboot.sh "$ROOTFS/usr/local/sbin/tv98-firstboot.sh"
+          sudo install -D -m 644 linux/config/sshd_config.d/99-hardened.conf "$ROOTFS/etc/ssh/sshd_config.d/99-hardened.conf"
+          sudo install -D -m 644 linux/config/journald.conf.d/99-persistent.conf "$ROOTFS/etc/systemd/journald.conf.d/99-persistent.conf"
+          sudo install -D -m 644 linux/config/system.conf.d/99-watchdog.conf "$ROOTFS/etc/systemd/system.conf.d/99-watchdog.conf"
+          sudo install -D -m 644 linux/config/systemd/network-autoreconnect.service "$ROOTFS/etc/systemd/system/network-autoreconnect.service"
+          sudo install -D -m 644 linux/config/systemd/network-autoreconnect.timer "$ROOTFS/etc/systemd/system/network-autoreconnect.timer"
+          sudo install -D -m 644 linux/config/systemd/tv98-worker@.service "$ROOTFS/etc/systemd/system/tv98-worker@.service"
+          sudo install -D -m 644 linux/config/systemd/tv98-firstboot.service "$ROOTFS/etc/systemd/system/tv98-firstboot.service"
+          sudo install -d -m 755 "$ROOTFS/home/tvbox/Desktop"
+          sudo install -m 755 linux/config/desktop/toggle-gui.desktop "$ROOTFS/home/tvbox/Desktop/toggle-gui.desktop"
+          sudo touch "$ROOTFS/etc/tv98-rootfs"
+
+          sudo chroot "$ROOTFS" bash -euo pipefail -c '
+            chown -R tvbox:tvbox /home/tvbox/Desktop
+            systemctl enable network-autoreconnect.timer tv98-firstboot.service
+          '
+
+          # fstab par LABEL (fonctionne aussi bien sur cle USB que sur carte SD !)
+          sudo tee "$ROOTFS/etc/fstab" >/dev/null <<'EOF'
+          LABEL=TV98ROOT  /      ext4  defaults,noatime,errors=remount-ro  0  1
+          LABEL=TV98BOOT  /boot  vfat  defaults,noatime,umask=0022         0  2
+          EOF
+
+          sudo umount "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev"
+          sudo rm -f "$ROOTFS/usr/bin/qemu-aarch64-static"
+
+      - name: Creer l'image disque USB bootable (FAT32 TV98BOOT + ext4 TV98ROOT)
+        run: |
+          set -euo pipefail
+          KDIR="/tmp/kbuild/linux-${KERNEL_VER}"
+          IMG="/tmp/tv98-debian-arm64-usb.img"
+          truncate -s "${IMG_SIZE_MB}M" "$IMG"
+          parted -s "$IMG" mklabel msdos
+          parted -s "$IMG" mkpart primary fat32 4MiB 260MiB
+          parted -s "$IMG" set 1 boot on
+          parted -s "$IMG" mkpart primary ext4 260MiB 100%
+
+          LOOP="$(sudo losetup --find --show --partscan "$IMG")"
+          trap 'sudo umount /tmp/mnt_boot /tmp/mnt_root 2>/dev/null || true; sudo losetup -d "$LOOP" 2>/dev/null || true' EXIT
+
+          sudo mkfs.vfat -F 32 -n TV98BOOT "${LOOP}p1"
+          sudo mkfs.ext4 -F -L TV98ROOT "${LOOP}p2"
+
+          sudo mkdir -p /tmp/mnt_boot /tmp/mnt_root
+          sudo mount "${LOOP}p1" /tmp/mnt_boot
+          sudo mount "${LOOP}p2" /tmp/mnt_root
+
+          # Partition boot (montee en /boot sous Debian) : noyau, DTB et extlinux.conf lu par Stage-2
+          sudo mkdir -p /tmp/mnt_boot/extlinux
+          sudo cp "$KDIR/arch/arm64/boot/Image" /tmp/mnt_boot/Image
+          sudo cp "$KDIR/arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb" /tmp/mnt_boot/sun50i-h616-tv98.dtb
+          sudo tee /tmp/mnt_boot/extlinux/extlinux.conf >/dev/null <<'EOF'
+          TIMEOUT 10
+          DEFAULT tv98-debian
+
+          LABEL tv98-debian
+            LINUX /Image
+            FDT /sun50i-h616-tv98.dtb
+            APPEND console=ttyS0,115200 console=tty0 root=LABEL=TV98ROOT rootwait rw quiet
+          EOF
+
+          # Partition root : copier le rootfs Debian ARM64
+          sudo cp -a /tmp/tv98_rootfs/. /tmp/mnt_root/
+          sync
+          sudo umount /tmp/mnt_boot /tmp/mnt_root
+          sudo losetup -d "$LOOP"
+          trap - EXIT
+
+          mkdir -p dist_usb
+          xz -T0 -6 -c "$IMG" > dist_usb/tv98-debian-arm64-usb.img.xz
+          (cd dist_usb && sha256sum tv98-debian-arm64-usb.img.xz > SHA256SUMS.txt)
+          ls -lh dist_usb/
+          cat dist_usb/SHA256SUMS.txt
+
+      - name: Publier l'image USB Debian ARM64
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv98-linux-usb-image
+          path: dist_usb/
+          retention-days: 14
