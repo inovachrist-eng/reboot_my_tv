@@ -53,6 +53,7 @@ jobs:
           path: |
             /tmp/src_cache
           key: tv98-src-${{ env.KERNEL_VER }}-${{ env.BUSYBOX_VER }}-${{ env.KEXEC_VER }}
+          save-always: true
 
       - name: Telecharger sources Linux ${{ env.KERNEL_VER }}, BusyBox et kexec-tools
         run: |
@@ -142,7 +143,7 @@ jobs:
           make_boot_disk() {
             local img="$1"
             local label="$2"
-            truncate -s 4M "$img"
+            truncate -s 32M "$img"
             mkfs.vfat -F 16 -n "$label" "$img" >/dev/null
             mmd -i "$img" ::/boot ::/boot/extlinux
             printf 'DEFAULT linux\nLABEL linux\n  LINUX /boot/Image\n  APPEND console=ttyS0,115200 root=/dev/sda1\n' > /tmp/extlinux.conf
