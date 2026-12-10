@@ -1,0 +1,123 @@
+name: CI — Lint, Sécurité Sauvegardes & Lab ARM64
+
+on:
+  push:
+    branches: ["main", "feature/**"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-shell-and-security:
+    name: ShellCheck & Audit Sécurité Dépôt
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Vérifier absence de dumps binaires ou secrets dans Git
+        run: |
+          set -euo pipefail
+          BAD_FILES="$(git ls-files | grep -E '\.(img|bin|dtb|dtbo|raw|dump)(\.gz|\.xz)?$|box_state\.json$' || true)"
+          if [ -n "$BAD_FILES" ]; then
+            echo "::error::Fichiers sensibles ou dumps binaires suivis par Git !"
+            echo "$BAD_FILES"
+            exit 1
+          fi
+          echo "OK: aucun dump binaire ni fichier d'etat sensible dans Git."
+
+      - name: Valider backups/MANIFEST.json (format et absence de donnees sensibles)
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re, sys
+
+          p = pathlib.Path("backups/MANIFEST.json")
+          if not p.exists():
+              print("MANIFEST.json absent, echec.")
+              sys.exit(1)
+
+          raw = p.read_text(encoding="utf-8")
+          # Verifier l'absence de serial connu ou d'adresse MAC
+          if "CS123458203" in raw or "V4O7FQ7XKNYLKRO7" in raw:
+              print("ERREUR: identifiant sensible detecte dans MANIFEST.json")
+              sys.exit(1)
+          if re.search(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', raw):
+              print("ERREUR: adresse MAC potentielle detectee dans MANIFEST.json")
+              sys.exit(1)
+
+          data = json.loads(raw)
+          assert "files" in data and len(data["files"]) >= 10, "Manifest incomplet"
+          for entry in data["files"]:
+              assert re.fullmatch(r"[0-9A-F]{64}", entry["sha256"]), f"SHA256 invalide: {entry}"
+              assert entry["size_bytes"] > 0, f"Taille invalide: {entry}"
+          print(f"OK: MANIFEST.json valide ({len(data['files'])} fichiers, aucun secret).")
+          PY
+
+      - name: Installer et lancer ShellCheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          find linux -type f -name '*.sh' -print0 | xargs -0 -r shellcheck -S warning
+
+  lint-powershell:
+    name: PSScriptAnalyzer (Windows PowerShell)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Installer PSScriptAnalyzer et analyser tools/*.ps1
+        shell: pwsh
+        run: |
+          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+          $results = Invoke-ScriptAnalyzer -Path .\tools -Recurse -Severity Error,Warning -ExcludeRule PSUseShouldProcessForStateChangingFunctions,PSAvoidUsingWriteHost
+          if ($results) {
+            $results | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize
+            $errors = $results | Where-Object { $_.Severity -eq 'Error' }
+            if ($errors) { exit 1 }
+          }
+          Write-Host "OK: PSScriptAnalyzer termine."
+
+      - name: Test unitaire sécurité blocage téléphone dans adb_box.ps1
+        shell: powershell
+        run: |
+          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\adb_box.ps1 -Target "V4O7FQ7XKNYLKRO7" -CheckOnly 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "ECHEC SECURITE: adb_box.ps1 n'a pas bloque le telephone personnel !"
+            exit 1
+          }
+          if (($out | Out-String) -notmatch 'BLOQUE \[SECURITE\]') {
+            Write-Error "Message de blocage securite attendu absent: $out"
+            exit 1
+          }
+          Write-Host "OK: Le serial interdit est bien bloque avant tout appel ADB."
+
+  arm64-emulation-test:
+    name: Tests en émulation ARM64 (QEMU)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurer QEMU user-static (aarch64)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Tester les scripts et configs dans un conteneur Debian ARM64
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v "$PWD/linux:/work:ro" \
+            debian:bookworm-slim \
+            bash -euo pipefail -c '
+              echo "Arch emulee : $(uname -m)"
+              test "$(uname -m)" = "aarch64"
+              bash -n /work/scripts/toggle-gui.sh
+              bash -n /work/scripts/network-autoreconnect.sh
+              bash /work/scripts/toggle-gui.sh --help | grep -q "headless"
+              bash /work/scripts/toggle-gui.sh status
+              echo "OK: verification ARM64 (aarch64) reussie."
+            '
