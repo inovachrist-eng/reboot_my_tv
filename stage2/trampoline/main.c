@@ -210,13 +210,16 @@ static void say_err(const char *s)
     cur_fg = 0xFFFFFFFFU;
 }
 
-/* Pause approximative (~secondes) sans timer : boucle active, aucun acces peripherique */
+/* Pause precise : get_timer() du U-Boot stock (0x4A000DE8, Thumb, en ms ; prouve par Ghidra
+ * dans do_sunxi_fel : base = get_timer(0) puis get_timer(base) = temps ecoule). */
+typedef uint32_t (*uboot_get_timer_t)(uint32_t base);
+#define UBOOT_GET_TIMER ((uboot_get_timer_t)(uintptr_t)0x4A000DE9U)
+
 static void busy_wait_s(uint32_t seconds)
 {
-    for (uint32_t s = 0U; s < seconds; s++) {
-        for (volatile uint32_t i = 0U; i < 60000000U; i++) {
-            __asm__ volatile("nop");
-        }
+    uint32_t base = UBOOT_GET_TIMER(0U);
+    while (UBOOT_GET_TIMER(base) < seconds * 1000U) {
+        __asm__ volatile("nop");
     }
 }
 
@@ -224,8 +227,8 @@ static void fail_and_hold(const char *msg)
 {
     fb_status_bar(1280U, 0xFFFF2222U);
     say_err(msg);
-    say_err("\n>>> Retour a Android dans ~20 s (photographiez l'ecran) <<<\n");
-    busy_wait_s(20U);
+    say_err("\n>>> Retour a Android dans 45 s (photographiez l'ecran) <<<\n");
+    busy_wait_s(45U);
 }
 
 /* ------------------------------------------------------------------ Utils */
@@ -369,7 +372,7 @@ int trampoline_main(uint32_t self_base)
     fb_status_bar(1280U, 0xFF00CC44U);
     say("[17] Appel BL31 SMC 0x8000FF04 -> AArch64...\n");
     say("     Si cet ecran reste fige : Linux Stage-2 plante tres tot\n");
-    busy_wait_s(3U); /* laisse le temps de photographier avant la bascule */
+    busy_wait_s(8U); /* laisse le temps de photographier avant la bascule */
 
     uint32_t ret = jump_aarch64_via_bl31(KERNEL_LOAD_ADDR, DTB_LOAD_ADDR);
 

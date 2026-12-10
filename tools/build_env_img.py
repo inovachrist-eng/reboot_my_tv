@@ -60,7 +60,7 @@ def set_var(entries: list[str], key: str, value: str) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Outil securise de generation env U-Boot TV98")
     ap.add_argument("--input", required=True, type=pathlib.Path, help="Chemin vers tv98-env.img stock")
-    ap.add_argument("--mode", required=True, choices=["verify", "phase1-oneshot", "phase2-bootcmd"])
+    ap.add_argument("--mode", required=True, choices=["verify", "phase1-oneshot", "phase1-diag", "phase2-bootcmd"])
     ap.add_argument("--output", type=pathlib.Path, help="Fichier de sortie (interdit d'ecraser --input)")
     args = ap.parse_args()
 
@@ -84,6 +84,14 @@ def main() -> int:
     if args.mode == "phase1-oneshot":
         # boot_normal et bootcmd restent 100 % stock ! Seul boot_recovery est modifie.
         new_entries = set_var(new_entries, "boot_recovery", f"{STAGE2_CMD};run boot_normal")
+    elif args.mode == "phase1-diag":
+        # Diagnostic par chronometrage (sans ecran) : sleep 15 avant Stage-2, sleep 5 si 'go' revient.
+        # Android demarre a ~ +9 s (baseline) ; +24 s => boot_recovery execute ; +29 s => 'go' est revenu.
+        new_entries = set_var(
+            new_entries,
+            "boot_recovery",
+            f"sleep 15;{STAGE2_CMD};sleep 5;run boot_normal",
+        )
     elif args.mode == "phase2-bootcmd":
         # Demarrage normal : tente Stage-2 (USB -> SD -> eMMC), sinon retombe sur Android stock.
         # Note : U-Boot stock remplace 'setargs_nand' par 'setargs_mmc' dans bootcmd (Ghidra 0x4A0034D8).
