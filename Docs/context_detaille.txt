@@ -784,3 +784,16 @@ L’appareil `192.168.1.23:5555` est une **box/TV Android Allwinner H616** (`sun
 - **Wrapper ADB sécurisé** : `tools/adb_box.ps1` (bloque le téléphone personnel, impose `-s`, vérifie l'identité matérielle, scanne le sous-réseau en cas de changement d'IP, interdit `adb kill-server`).
 - **Ghidra 12.2** (`D:\CODAGE\tools\ghidra`, SHA-256 vérifié) + **Eclipse Temurin JDK 25** portable (`D:\CODAGE\tools\jdk-25`, SHA-256 vérifié) + lanceur `tools/ghidra_headless.ps1`.
 - **Socle Linux & CI** : `linux/scripts/toggle-gui.sh`, `network-autoreconnect.sh`, configs SSH/journald/watchdog/systemd, CI GitHub Actions (ShellCheck, PSScriptAnalyzer, audit dépôt, tests émulation ARM64 QEMU).
+
+---
+
+## 15. Mise à jour Jalon 1A (2026-12-10) — Reverse Engineering Ghidra 12.2 & Chaîne `1. USB → 2. SD → 3. eMMC`
+
+Voir le détail complet dans `Docs/GHIDRA_UBOOT_ANALYSIS.md`. Faits prouvés :
+- **Secure Boot matériel** : `/sys/class/sunxi_info/sys_info` confirme `sunxi_secure = secure` et `sunxi_rotpk = 0` (`key_info = 00000000`). La zone brute 0–36 Mio utilise **`TOC0.GLH`** (`0x2000`, `0x40000`, `sboot` 94 208 o @ `0x00020480`) + **`TOC1`** (`0xC00000`, `0x1004000`, 13 items dont BL31 `0x48000000`, OP-TEE `0x48600000`, U-Boot ARM32 Thumb-2 `0x4A000000`).
+- **Preuve exhaustive U-Boot** : table `_u_boot_list_2_cmd_*` (`0x4A0E327C`–`0x4A0E3A40`, 69 commandes). Confirmé absent : `usb`, `booti`, `ext4load`. Confirmé présent sans vérification AVB : `go` (`0x4A007120`), `sunxi_flash` (`0x4A00B4E4`), `mmc`, `fatload`, `sunxi_card0_probe`. `do_bootm` (`0x4A00716C`) impose le hook AVB `0x4A0067F4`.
+- **Bascule ARM32 → AArch64 via BL31** : `boot_jump_linux` (`0x4A001474`) appelle `0x4A000B58` (`smc #0` avec `r0=0x8000FF04`, `r1=kernel_entry`, `r2=dtb_addr`, `r3=1`).
+- **`env` (`mmcblk0p2`) et one-shot `boot_recovery`** : `env` non signée (CRC32 standard sur `0x20000` = 128 Kio, `0x01CB047D`). `misc_bootcmd_handler` (`0x4A003350`) efface immédiatement le flag RTC (`0x4A001E04(0)`) avant de lancer `boot_recovery`, offrant un test one-shot 100 % anti-brick.
+- **Noyau Android 4.9.170** (`/proc/config.gz`) : `CONFIG_KEXEC` absent (`CONFIG_MODULES=y`, `CONFIG_USB_EHCI_HCD=y`, `CONFIG_USB_STORAGE=y` présents).
+- **Architecture retenue** : Stage-2 dans la partition inutilisée `empty` (`mmcblk0p14`, 15,5 Mio) = Trampoline ARM32 (sonde USB/SD ; retour propre à Android si rien de branché ; sinon SMC `0x8000FF04`) → Mini-LinuxBoot AArch64 (`kexec`, priorité `1. USB → 2. SD → 3. eMMC`). Aucune modification de `TOC0`/`TOC1`/Android.
+

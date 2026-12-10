@@ -9,10 +9,19 @@
 - ✅ Installation autonome Ghidra 12.2 + JDK 25 portable (`D:\CODAGE\tools\ghidra` + `D:\CODAGE\tools\jdk-25`) et validation `analyzeHeadless`.
 - ✅ Initialisation Git + GitHub Actions CI (`shellcheck`, `PSScriptAnalyzer`, audit sécurité dumps/secrets, tests émulation ARM64 QEMU) au vert.
 
-## Jalon 1 — Validation du vecteur de boot externe (sans toucher à l'eMMC)
-- ⏳ Analyse ciblée U-Boot (`tv98-preboot-clean.img` via Ghidra headless si requis) + contenu `bootloader` (`p1`) et `env` (`p2`) : confirmer la séquence `distro_bootcmd` et le support `mmc0` (`sdc0`) / `fatload` / `booti`.
-- ⏳ **Voie prioritaire A (sans risque eMMC) : Boot carte microSD (`sdc0`)** — image Armbian/Debian ARM64 H616 dédiée (Android sur eMMC reste 100 % intact).
-- ⏳ **Voie de secours B (si pas de microSD immédiate)** : évaluation boot RAM temporaire via FEL (`xfel`) sur le port USB OTG.
+## Jalon 1 — Bootloader Stage-2 multi-média (`1. USB → 2. SD → 3. eMMC`, sans toucher à TOC0/TOC1/Android)
+- ✅ Reverse engineering Ghidra 12.2 complet ([GHIDRA_UBOOT_ANALYSIS.md](GHIDRA_UBOOT_ANALYSIS.md)) :
+  - Découverte `sunxi_secure=secure` (`TOC0.GLH` + `TOC1`) avec `sunxi_rotpk=0`.
+  - Preuve exhaustive des 69 commandes U-Boot (`usb`/`booti`/`ext4load` absents ; `go`, `sunxi_flash`, `mmc`, `fatload` présents sans vérification AVB).
+  - Extraction de l'ABI SMC BL31 exacte (`0x8000FF04` à `0x4A000B58`, bascule ARM32 → AArch64) et du format `env` (`CRC32` sur 128 Kio, `boot_recovery` one-shot anti-brick via `0x4A001E04(0)`).
+- 🔄 **Jalon 1B — Construction en CI GitHub Actions (sans écriture eMMC)** :
+  - Trampoline ARM32 position-indépendant (détection présence USB/SD + bascule SMC `0x8000FF04`).
+  - Mini-LinuxBoot AArch64 H616 (`Image` mainline + DTB TV98 + initramfs `kexec` appliquant `1. USB → 2. SD → 3. eMMC`), taille ≤ 14 Mio pour tenir dans `empty` (`mmcblk0p14`).
+  - Script de préparation clé USB Linux ARM64 (partition boot + rootfs Debian/Armbian).
+  - Tests automatisés en émulation QEMU `aarch64` dans GitHub Actions.
+- ⏳ **Jalon 1C — Test réel anti-brick (confirmation utilisateur requise avant écriture `empty` + `env`)** :
+  - Phase 1 : écriture dans `empty` (`p14`) + `boot_recovery` uniquement (`adb reboot recovery`, one-shot réversible par simple reboot secteur).
+  - Phase 2 : promotion dans `bootcmd` une fois le boot clé USB validé.
 
 ## Jalon 2 — Adaptation matérielle Linux (Kernel + DTB TV98 H616)
 - ⏳ Comparaison `tv98-running.dtb` vs DTB mainline Allwinner H616 (`sun50i-h616-*`).
