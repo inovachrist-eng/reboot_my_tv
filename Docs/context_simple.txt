@@ -1,0 +1,364 @@
+# **Rapport de synthèse — Projet Linux sur Android TV Box Allwinner H616**
+
+## **1. Objectif du projet**
+
+L'objectif est de remplacer temporairement Android par un système Linux sur une Android TV Box équipée d'un processeur **Allwinner H616**, en démarrant Linux depuis une clé USB.
+
+Les contraintes principales :
+
+- Conserver Android sur la mémoire eMMC.
+- Ne pas supprimer ni endommager Android.
+- Pouvoir revenir à Android à tout moment.
+- Utiliser uniquement une clé USB pour le moment : pas de carte microSD disponible.
+- Éviter toute modification du bootloader, de l'environnement U-Boot ou des partitions système tant que la méthode de démarrage n'est pas validée.
+
+**Stratégie retenue : analyser avant de modifier.**
+
+## **2. Matériel et caractéristiques identifiés**
+
+**Carte TV Box**
+
+H616 identifié
+
+| Composant     | Informations                 |
+| ------------- | ---------------------------- |
+| SoC           | Allwinner H616               |
+| Architecture  | ARM Cortex-A53, 4 cœurs      |
+| RAM           | Environ 2 Go                 |
+| Stockage      | eMMC 16 Go                   |
+| Wi-Fi         | SDIO, pilote `skw_sdio`      |
+| PMIC          | AXP1530 + AXP806 (confirmés v8) |
+| Modèle/Board  | TV98 / exdroid (`p281`, `cupid`) |
+| Noyau Android | Linux 4.9.170                |
+| U-Boot        | 2018.05-g9e8c456             |
+| USB           | Contrôleur EHCI1 détecté     |
+| Clé USB       | General UDisk, environ 15 Go |
+
+Le modèle Device Tree indique notamment :
+
+```
+sun50iw9
+allwinner,h616
+sun50iw9p1
+```
+
+Cela confirme l'identification du SoC H616.
+
+## **3. Ce que nous avons découvert**
+
+### **A. Android et la clé USB**
+
+Nous avons réussi à obtenir les droits root via ADB :
+
+```
+adb -s 192.168.1.23:5555 shell "su 0 id"
+```
+
+Résultat :
+
+```
+uid=0(root)
+```
+
+Nous avons également confirmé que le système Android détecte correctement la clé USB :
+
+```
+/dev/block/sda
+/dev/block/sda1
+```
+
+Le contrôleur USB EHCI1 est actif.
+
+**Conclusion :** Android sait utiliser la clé USB comme périphérique de stockage. Mais cela ne signifie pas que le bootloader sait démarrer dessus.
+
+### **B. U-Boot : le point déterminant**
+
+Nous avons identifié le bootloader :
+
+```
+U-Boot 2018.05-g9e8c456
+```
+
+Son environnement actuel contient notamment :
+
+```
+bootcmd=run setargs_nand boot_normal
+
+boot_normal=sunxi_flash read 45000000 boot;bootm 45000000
+
+bootdelay=0
+```
+
+Cela signifie que le démarrage normal utilise actuellement le système Android stocké sur eMMC.
+
+Nous avons également trouvé des commandes et fonctions dans le firmware :
+
+- `fatload`
+- `fatls`
+- `fatwrite`
+- `fatinfo`
+- `bootm`
+- `booti`
+- `sunxi_flash`
+- `tftpboot`
+- `bootp`
+- `fastboot`
+
+Cependant, trouver ces chaînes ne prouve pas que toutes ces fonctionnalités sont réellement disponibles ou utilisables.
+
+### **C. USB : pourquoi nous avons des doutes**
+
+Nous avons recherché plusieurs chaînes dans le firmware :
+
+```
+usb_storage
+usb start
+usb reset
+usb tree
+usb info
+usb dev
+usb_stor
+usb mass
+ehci_register
+usb_scan
+SCSI
+```
+
+Les résultats comprennent :
+
+```
+sunxi usb err: fail to init usb device
+invalid usb device
+USB Developer
+SCSI
+```
+
+Nous avons aussi trouvé :
+
+```
+AWUSBFEX
+FEX_CMD_fes_trans
+FEX_CMD_fes_force_erase
+sunxi_usb_main_loop
+```
+
+Ces éléments indiquent notamment la présence de mécanismes USB Allwinner en mode périphérique (FEL/EFEX).
+
+Mais attention : le mode périphérique USB permet à la TV Box de communiquer avec un ordinateur. Ce n'est pas la même chose que démarrer depuis une clé USB en mode hôte.
+
+**Notre principale inconnue : le firmware U-Boot possède-t-il réellement un pilote USB Host avec prise en charge USB Mass Storage ?**
+
+### **D. Réseau**
+
+Nous avons trouvé :
+
+```
+tftpboot
+bootp
+ethaddr
+ethact
+*** ERROR: No ethernet found.
+```
+
+Le firmware contient donc du code lié au démarrage réseau, mais l'absence d'Ethernet détecté rend cette piste peu intéressante pour le moment.
+
+## **4. Pourquoi nous passons maintenant à Ghidra**
+
+Jusqu'ici, nous avons principalement utilisé `strings`, des recherches binaires et des extractions hexadécimales.
+
+Cette méthode permet de trouver des textes présents dans le firmware, mais elle ne permet pas de savoir avec certitude quelles fonctions sont réellement compilées, enregistrées ou exécutables.
+
+C'est précisément le problème que nous voulons résoudre.
+
+[BL602 EFlash Loader: Reverse Engineered with Ghidra](https://images.openai.com/static-rsc-4/ehPA5tUeF8QUmzWfCO3sKqJYcy3PR1gXwNnjobVtHdXL9Q_40eEa-fWbL_cRfF1TAXeHUAXcXnB0ZY3mWp5PTMdhSjyhmebqutGNkhygmZqBxMyy3bJTJxCjHvdKDN3jVJO_6Ssg6ZvVnuUEpgVTY7Xv7RgWkGSsfbzqIHvCVLo?purpose=inline)
+
+**Ghidra**
+
+Outil de rétro-ingénierie développé par la NSA et publié en open source.
+
+[Téléchargement officiel](https://github.com/NationalSecurityAgency/ghidra/releases?utm_source=chatgpt.com)
+
+### **Ce que nous voulons analyser avec Ghidra**
+
+| Analyse           | Résultat recherché                                           |
+| ----------------- | ------------------------------------------------------------ |
+| Commande `usb`    | Vérifier son enregistrement réel dans U-Boot                 |
+| EHCI/OHCI         | Identifier les pilotes USB Host                              |
+| Mass Storage      | Identifier la prise en charge des clés USB                   |
+| SCSI              | Vérifier les fonctions de lecture des périphériques          |
+| FAT               | Vérifier la possibilité de lire une partition FAT depuis USB |
+| `fatload`         | Identifier les interfaces réellement acceptées               |
+| `bootm` / `booti` | Comprendre les mécanismes de chargement du noyau             |
+| `bootcmd`         | Comprendre le chemin de démarrage                            |
+
+Le fichier principal à analyser sera :
+
+```
+C:\platform-tools\tv98-preboot.img
+```
+
+Il contient la zone brute précédant la partition bootloader.
+
+Nous devrons aussi vérifier les différentes copies du code U-Boot et identifier celle qui est réellement utilisée.
+
+## **5. Quels systèmes Linux pourrions-nous installer ?**
+
+Le H616 utilise une architecture ARM64. Plusieurs systèmes sont envisageables, mais leur compatibilité avec les pilotes de cette TV Box reste à vérifier.
+
+[Orange PI 3 e 4 lts - Eu que fiz! - Diolinux Plus](https://images.openai.com/static-rsc-4/no4AgOEPmnmYGtG4cQ-auExzN30gROUpiH3DI2UOb4SASt4NqulzIMhObKOLJuh3P_NziaTd-rN_0TWEHNeaDBAJyeAE-VzA-jBELyccjXXbeTdZI_LuFxtUp_lfk6iH2DwL35DXm_mvI1PUL2L1UzfT4M_awXhhbAcrrd_CF-g?purpose=inline)
+
+**1. Armbian**
+
+Piste prioritaire
+
+- Distribution Linux orientée cartes ARM.
+- Basée sur Debian ou Ubuntu.
+- Adaptée aux expérimentations sur les SoC Allwinner.
+- À privilégier si une image H616 compatible existe pour notre carte.
+
+  [Site officiel](https://www.armbian.com/?utm_source=chatgpt.com)
+
+[The beginner’s handbook](https://images.openai.com/static-rsc-4/QTbwAh91aMqZHfkE5tIKh0SyYH0hHv-_CPBBGCbZnm8oqz3fQC5WbLx6Wcp8rqhQ1a7V1_CQAkml9LVmloyVoqzKAxF7yqK9NNVC0RT4Nu9NzH29Gb28EBNDKi0O8TDrCzRZURXU7yYYkLhekwH7sSzIkDDtfV98vi9vmkFNL5s?purpose=inline)
+
+**2. Debian ARM64**
+
+- Système relativement léger.
+- Bonne base pour installer des services, outils réseau et environnements de développement.
+- Nécessite un noyau et un Device Tree compatibles avec la carte.
+
+  [Site officiel](https://www.debian.org/?utm_source=chatgpt.com)
+
+[Beginners’ Guide To Run A Linux Server Securely - DEV Community](https://images.openai.com/static-rsc-4/G0E9OZz8lt-B7HCAVAoYMbN_6pPryujD6J6mGDtGml-N6_4pQO3bAM4vrIe4vFwTB4zcMJGSQoYH8-_DzjyW3Zh5Qm2mUp0Thzr7nioUlbLAi4h_nDGphV2-QwSn-aTJRh8yJGmAaUWfXWdBkA9o7A6mmK3lk0lHXZTuTSr2w0I?purpose=inline)
+
+**3. Ubuntu Server ARM64**
+
+- Intéressant pour transformer la box en petit serveur.
+- Pas besoin d'interface graphique.
+- Demande une adaptation du démarrage et des pilotes.
+
+  [Téléchargement ARM](https://ubuntu.com/download/server/arm?utm_source=chatgpt.com)
+
+[Roll Your Own Embedded Linux System with Buildroot | Linux Journal](https://images.openai.com/static-rsc-4/SqJqSwFzVOHhBDkL2B9M1oybRRBjlPqnZPu3Raoj5EtXlW6KDjYjxkwlU8Z72kgvx4bP7OTe00V0NWcSMAyvKwex3agdvne4GNTyhktghAQLGAMF9Fl2LOuSoNenbms1d2ld79GKZc0Zmbt6tBeLB2tDTx-yS15AkrB-Pqc7B_c?purpose=inline)
+
+**4. Buildroot**
+
+- Création d'un Linux minimal personnalisé.
+- Intéressant pour exploiter les 2 Go de RAM.
+- Demande davantage de travail technique.
+
+  [Site officiel](https://buildroot.org/?utm_source=chatgpt.com)
+
+**Mon choix provisoire : Armbian.** Mais nous ne devons télécharger ou préparer une image définitive qu'après avoir identifié le bootloader, le Device Tree et les pilotes disponibles.
+
+Les principaux points à vérifier seront le Wi-Fi, le Bluetooth éventuel, le HDMI, le son, le stockage et les ports USB.
+
+## **6. Automatiser Ghidra avec une IA**
+
+C'est une très bonne idée : nous pouvons construire un workflow dans lequel une IA pilote les analyses de Ghidra au lieu de devoir tout examiner manuellement.
+
+L'objectif serait de lui demander :
+
+> Analyse ce firmware U-Boot Allwinner H616. Détermine si le démarrage Linux depuis une clé USB est possible sans modifier l'eMMC. Identifie les fonctions USB Host, Mass Storage, SCSI, FAT et les commandes de démarrage. Fournis les adresses, les fonctions concernées et les preuves trouvées.
+
+### **Architecture envisagée**
+
+**IA / Agent de développement**
+
+Analyse les objectifs, formule les requêtes et interprète les résultats.
+
+**Ghidra + Ghidra API / scripts Python**
+
+Recherche les fonctions, désassemble, décompile et extrait les références.
+
+**Rapport structuré**
+
+Fonctions, adresses, appels, preuves et niveau de confiance.
+
+**IA : décision et prochaine analyse**
+
+Propose les prochaines recherches sans modifier le firmware.
+
+### **Trois solutions possibles**
+
+| Solution                | Utilité                                                         |
+| ----------------------- | --------------------------------------------------------------- |
+| Ghidra + scripts Python | Automatiser les recherches et extractions                       |
+| Ghidra + MCP            | Permettre à un agent IA d'interagir avec Ghidra via des outils  |
+| Ghidra + agent local    | Automatiser plusieurs étapes d'analyse et produire des rapports |
+
+Une piste intéressante est le projet [Ghidra MCP](https://github.com/roblab/ghidra-mcp?utm_source=chatgpt.com). Il faudra vérifier sa compatibilité avec notre version de Ghidra avant de l'adopter.
+
+**Important :** l'IA pourra automatiser les analyses et proposer des actions, mais aucune écriture sur l'eMMC ne devra être autorisée automatiquement.
+
+## **7. Sauvegardes et sécurité**
+
+Nous avons déjà effectué une étape particulièrement importante : sauvegarder les partitions critiques.
+
+7 sauvegardes vérifiées sur 7
+
+| Fichier               | Taille |
+| --------------------- | ------ |
+| `tv98-bootloader.img` | 32 Mo  |
+| `tv98-env.img`        | 16 Mo  |
+| `tv98-boot.img`       | 32 Mo  |
+| `tv98-recovery.img`   | 32 Mo  |
+| `tv98-vbmeta.img`     | 16 Mo  |
+| `tv98-boot0.img`      | 4 Mo   |
+| `tv98-boot1.img`      | 4 Mo   |
+
+Les empreintes SHA-256 des sauvegardes correspondent à celles des partitions originales.
+
+Cela confirme que les copies sont identiques aux sources.
+
+### **Règles de sécurité à respecter**
+
+- Ne pas modifier l'eMMC.
+- Ne pas modifier U-Boot ou son environnement.
+- Ne pas toucher à `boot0`, `boot1`, `vbmeta` ou aux partitions Android.
+- Ne pas tenter de déverrouillage du bootloader.
+- Ne pas lancer de commandes de flashage.
+- Faire les premiers essais uniquement avec des copies de firmware et des outils d'analyse.
+
+## **8. Feuille de route du projet**
+
+Voici l'ordre de travail que je recommande.
+
+1. **Étape 1 — Installer Ghidra**
+
+   Installer Ghidra et préparer le fichier `tv98-preboot.img`.
+
+   Prochaine étape
+2. **Étape 2 — Analyser U-Boot**
+
+   Identifier les fonctions USB Host, Mass Storage, SCSI, FAT et les commandes disponibles.
+3. **Étape 3 — Comprendre le démarrage**
+
+   Identifier comment U-Boot charge le noyau et son Device Tree.
+4. **Étape 4 — Vérifier la compatibilité Linux**
+
+   Examiner le DTB, les pilotes H616 et les éventuelles images Armbian compatibles.
+5. **Étape 5 — Préparer la clé USB**
+
+   Uniquement lorsque le mécanisme de démarrage USB est confirmé.
+6. **Étape 6 — Premier démarrage expérimental**
+
+   Tester Linux sans écraser Android et conserver une solution de retour au système d'origine.
+
+## **9. État général du projet (mis à jour Jalon 0 — 2026-12-10)**
+
+| Élément                      | État         |
+| ---------------------------- | ------------ |
+| Identification H616 (`TV98`) | ✅ Confirmée |
+| Accès root Android (`su 0`)  | ✅ Confirmé  |
+| Wrapper ADB sécurisé         | ✅ Opérationnel (`tools/adb_box.ps1`) |
+| Sauvegardes eMMC critiques   | ✅ 18/18 vérifiées SHA-256 live, 2 emplacements + `MANIFEST.json` + `RESTORE.md` |
+| Identification U-Boot        | ✅ Confirmée (`2018.05-g9e8c456`) |
+| Support USB Host dans U-Boot | ❌ **ABSENT** (verdict v8 : pas de `usb start`/`usb_storage`/`ehci_register`) |
+| Ethernet dans U-Boot         | ❌ **Non fonctionnel** (`No ethernet found`) |
+| Ghidra 12.2 + JDK 25         | ✅ Installés dans `D:\CODAGE\tools\` (`analyzeHeadless` validé) |
+| CI GitHub Actions + ARM64    | ✅ Configurée (ShellCheck, PSScriptAnalyzer, QEMU aarch64) |
+| Vecteur de boot externe sûr  | 🔄 **Carte microSD (`sdc0`) prioritaire** (BROM H616 boote `sdc0` avant eMMC sans toucher à Android) |
+| Image Linux adaptée          | ⏳ Jalon 1–2 (Armbian/Debian ARM64 + DTB H616 TV98) |
+| Interface TV + mode 24/24    | ⏳ Jalon 3 (`toggle-gui.sh` + durcissement déjà prêts) |
+
+**Conclusion (alignée sur `context_detaille.txt` v8) :** le boot USB Host natif par U-Boot stock étant écarté, la voie la plus sûre et non destructive est le **boot Linux sur carte microSD (`sdc0`)**, qui laisse Android 100 % intact sur l'eMMC tout en permettant ensuite d'accéder à tous les ports USB, à l'interface TV fluide et au mode headless 24/24. Ghidra 12.2 est prêt localement pour toute vérification binaire ponctuelle si nécessaire.

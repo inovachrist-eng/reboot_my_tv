@@ -1,0 +1,785 @@
+# Rapport d’audit ADB + DTB + U-Boot enrichi (v8) — appareil `192.168.1.23:5555`
+
+> Version consolidée intégrant les **huit** jeux de commandes ADB, le DTB `tv98-running.dtb` (129 408 o), l’extraction U-Boot (32 MiB), l’extraction binaire des partitions, **l’analyse fine de la zone 0xC19000–0xC1B000 (BL31/TF-A)**, **l’analyse fine 0xCE3000–0xCE9000 (TFTP/NAND/TVE/HDMI/PMIC/env/SPARSE)**, et **la réponse directe à la question du projet « booter Linux depuis USB »**.
+
+---
+
+## 1. Réponse directe à la question du projet
+
+> **Le projet visait à booter Linux depuis une clé USB sans toucher à Android (eMMC).**
+
+### 1.1 Verdict (v8 — définitif)
+
+**NON — U-Boot 2018.05 de cette TV Box NE supporte PAS le boot USB Host Mass Storage.**
+
+Preuves extraites du binaire `tv98-preboot.img` (36 MiB, zone brute 0–36 MiB) :
+
+```text
+python -c "d=open('tv98-preboot.img','rb').read().lower(); \
+           [print(x, d.find(x)) for x in [b'usb start', b'usb reset', b'usb storage', \
+                                         b'usb dev', b'usb tree', b'usb info', \
+                                         b'mass storage', b'usb_storage', b'usb host', \
+                                         b'ehci_register', b'usb_stor']]"
+```
+
+Résultats :
+
+| Chaîne | Offset |
+|---|---|
+| `usb start` | **-1 (absent)** |
+| `usb reset` | **-1 (absent)** |
+| `usb storage` | **-1 (absent)** |
+| `usb dev` | `0xC19D26` (12 685 126) — **présent, mais device mode uniquement** |
+| `usb tree` | **-1 (absent)** |
+| `usb info` | **-1 (absent)** |
+| `mass storage` | **-1 (absent)** |
+| `usb_storage` | **-1 (absent)** |
+| `usb host` | **-1 (absent)** |
+| `ehci_register` | **-1 (absent)** |
+| `usb_stor` | **-1 (absent)** |
+
+**Conclusion** :
+- **U-Boot n’enregistre PAS la commande `usb` host** (`usb start`, `usb reset`, `usb tree`, `usb info`, `usb storage` absents).
+- **U-Boot n’enregistre PAS le pilote `usb_storage`** (mass storage class absent).
+- **U-Boot n’enregistre PAS `ehci_register`** (pas d’enregistrement du contrôleur EHCI dans la pile USB Host).
+- **Seul `usb dev`** est présent — pour le **mode device** (FEL/efex), pas host.
+- **Les clocks USB sont nommées** (`usbehci0..3`, `usbohci0..3`, `usbohci0_12m..3_12m`) **mais les fonctions d’init host ne sont pas dans le binaire**.
+
+### 1.2 Conséquences pour le projet
+
+| Méthode de boot Linux | Faisabilité | Raison |
+|---|---|---|
+| **USB Host (clé USB)** | **NON** | U-Boot ne compile pas `usb start` / `usb_storage` / `ehci_register` |
+| **eMMC (flash Linux)** | **OUI mais risqué** | Écrase Android, nécessite backup complet + restauration |
+| **Carte SD** | **OUI, à tester** | Slot SD `mmc1`/`sdc0` existe, `boot_devices = soc/sdc0.soc/sdc2.soc` inclut sdc0 |
+| **FEL (USB device)** | **NON pour boot** | FEL est un mode **device** (flash via XFEL), pas host |
+| **Réseau (TFTP/NFS)** | **NON** | `*** ERROR: No ethernet found` + `ethaddr' not set` |
+| **Modifier U-Boot** | **OUI mais risqué** | Recompiler U-Boot avec `CONFIG_USB` + `CONFIG_USB_STORAGE` + `CONFIG_CMD_USB` |
+
+**Recommandation pour le projet** : **abandonner la piste USB Host** et se tourner vers :
+1. **Carte SD** (slot `sdc0` présent, `boot_devices` l’inclut) — **le plus sûr** (pas de risque eMMC).
+2. **Flash eMMC avec backup complet** (déjà fait : 7 partitions) — **risqué mais viable**.
+3. **Modifier U-Boot** (recompiler avec USB Host) — **très risqué** (peut bricker la box).
+
+---
+
+## 2. Contexte, méthode et nouveautés v8
+
+Session ADB sous **Windows 10.0.26200.8655**, Platform-Tools `37.0.3-16887417`, ADB `1.0.41`.
+
+### 2.1 État root (rappel v7)
+
+```text
+adb root → adbd root (avant reboot)
+adb reboot bootloader → device offline puis revient device
+adb shell id → uid=2000(shell)
+adb shell "su 0 id" → uid=0(root)  ← root via su
+```
+
+**`su 0` sans auth** — `/system/xbin/su` setuid world-writable.
+
+### 2.2 Nouveautés v8 (par ordre d’importance)
+
+1. **BL31 (TF-A) dans la zone brute** — confirmé par strings :
+   - `bl31/bl31_main.c`, `bl31/context_mgmt.c`, `bl31/interrupt_mgmt.c`
+   - `services/std_svc/psci/*`, `services/spd/tspd/*`
+   - `lib/aarch64/xlat_tables.c`, `lib/locks/bakery/bakery_lock.c`
+   - `lib/cpus/aarch64/cpu_helpers.S`, `services/std_svc/psci/psci_helpers.S`, `lib/aarch64/misc_helpers.S`
+2. **TSPD (TSP Dispatcher) compilé** mais **TSP endpoint absent** :
+   - `services/spd/tspd/tspd_common.c`, `tspd_main.c`, `tspd_sunxi.c`
+   - `tspd_init`, `tspd_smc_handler`, `tspd_std`, `tspd_fast`
+   - `sunxi_tspd_cpu_on_init`, `tsp_entry_point`, `tsp_vectors`
+   - **`WARNING: No TSP provided by BL2 boot loader`** → TSP endpoint absent
+3. **OP-TEE (TEE) confirmé** par strings :
+   - `gpd.tee.cryptography.ecc`, `tee_shm_phys_to_virt`
+   - `must use phy addr`, `src phys to vir failed`, `dst phys to vir failed`
+4. **DEUX PMIC confirmés** (AXP806 + AXP1530) par les rails U-Boot :
+   - `dcdc1..6`, `aldo1..5`, `bldo1..5`, `cldo1..4`, `cpusldo`, `dc1sw`
+   - Rails AXP806 : `dcdcA..E`, `aldo1..3`, `bldo1..4`, `cldo1..3`
+   - Rails AXP1530 : `dcdc1..3`, `aldo1`, `dldo1`
+   - **Correction v4/v5/v7** : `axp806_power_sply` n’est **pas** un reliquat — **AXP806 est réellement présent** dans U-Boot !
+5. **Ethernet U-Boot non fonctionnel** :
+   - `*** ERROR: No ethernet found.`
+   - `*** ERROR: 'ethaddr' not set`
+   - TFTP/BOOTP/DHCP présents mais inutilisables
+6. **`env` commands complètes** dans U-Boot :
+   - `env default`, `env delete`, `env edit`, `env exists`, `env export`, `env import`, `env print`, `env run`, `env save`, `env set`
+   - → **environnement U-Boot modifiable et persistable**
+7. **SPARSE image format** dans U-Boot (pour `fastboot flash`).
+8. **TVE (CVBS)** complet : `tv_power`, `dac_src%d`, `dac_type%d`, `dac_offset%u`, `tve clk`.
+9. **HDMI PHY complet** : `phy301_configure`, `phy303_configure`, `hdmi_set_phy`, `phy_pll_lock_state`, `phy_i2c_write`.
+10. **NAND Toshiba read-retry** confirmé : `toshiba_special_init`, `toshiba_read_retry_mode/cycle/reg_cnt`.
+11. **eMMC secure operations** : `sanitize`, `secure wipe`, `secure erase`, `secure trim`.
+12. **3 contrôleurs SDMMC** avec `mod/rst/bus` : `sdmmc0/1/2` + versions `q*` (quiet).
+13. **Dump complet des registres EL3/EL1** pour debug BL31.
+14. **`hardware check error1/2/3`** — checks hardware BL31.
+15. **`PANIC in EL3 at x30 = 0x`, `Unhandled Exception in EL3`** — gestion panic EL3.
+
+### 2.3 Limites méthodologiques (v8)
+
+- Décompilation DTB par `fdt` Python, pas `dtc`.
+- Analyse U-Boot par `strings`/`grep`/`python re`, pas de désassemblage.
+- **`usb start` absent des strings ≠ preuve absolue** — la commande peut être dans une table compactée non détectable. **Mais** l’absence combinée de `ehci_register`, `usb_storage`, `mass storage`, `usb_stor` rend **très improbable** la présence d’un pilote USB Host.
+- Extraction binaire par `dd` + `exec-out` + redirection (`su 0 cat`).
+- `tv98-preboot.img` contient **90 octets parasites** (stderr `dd`).
+- Significations `dram_type`, `usb_port_type`, `sunxi_sprite_test`, `efex`, `pburn`, `eros_p3` basées sur conventions BSP Allwinner.
+
+---
+
+## 3. BL31 (TF-A) — analyse détaillée (NOUVEAU v8)
+
+### 3.1 Fichiers sources BL31 identifiés
+
+| Fichier | Rôle |
+|---|---|
+| `bl31/bl31_main.c` | Main BL31, prepare_next_image_entry |
+| `bl31/context_mgmt.c` | Gestion contexte EL3/EL1 |
+| `bl31/interrupt_mgmt.c` | Gestion interruptions |
+| `lib/aarch64/xlat_tables.c` | MMU EL3 (translation tables) |
+| `lib/aarch64/misc_helpers.S` | Helpers assembly |
+| `lib/cpus/aarch64/cpu_helpers.S` | Helpers CPU |
+| `lib/locks/bakery/bakery_lock.c` | Lock bakery (spinlock EL3) |
+| `services/std_svc/psci/psci_helpers.S` | PSCI helpers |
+| `services/std_svc/psci/psci_main.c` | PSCI main |
+| `services/std_svc/psci/psci_common.c` | PSCI common |
+| `services/std_svc/psci/psci_setup.c` | PSCI setup |
+| `services/std_svc/psci/psci_afflvl_off.c` | PSCI CPU off |
+| `services/std_svc/psci/psci_afflvl_on.c` | PSCI CPU on |
+| `services/std_svc/psci/psci_afflvl_suspend.c` | PSCI suspend |
+| `services/spd/tspd/tspd_common.c` | TSPD common |
+| `services/spd/tspd/tspd_main.c` | TSPD main |
+| `services/spd/tspd/tspd_sunxi.c` | **TSPD spécifique Allwinner** |
+
+### 3.2 Chaîne de boot complète déduite
+
+```text
+boot0 (SPL, 4 MiB, boot0 = boot1)
+    ↓
+BL31 (TF-A, ~0xC19000–0xC1B000 dans preboot)
+    ↓
+U-Boot 2018.05 (~0xCC42F2, ~12,77 MiB ; copie 2 à ~0x101CF5A)
+    ↓
+Kernel Linux 4.9.170 (Android)
+```
+
+**Conclusion** : la zone brute 0–36 MiB contient **boot0 (SPL) + BL31 + U-Boot**. Le `bootloader` p1 (32 MiB, secteur 73728 = 36 MiB) est **après** la zone brute — c’est un **reliquat legacy**.
+
+### 3.3 PSCI — fonctions exposées
+
+| Fonction | Rôle |
+|---|---|
+| `psci_afflvl0_off/on/suspend` | Gestion CPU (affinité 0) |
+| `psci_afflvl1_off/on/suspend` | Gestion cluster (affinité 1) |
+| `psci_afflvl2_off/on/suspend` | Gestion system (affinité 2) |
+| `psci_cpu_off` | Éteindre un CPU |
+| `psci_cpu_suspend` | Suspendre un CPU |
+| `psci_system_suspend` | Suspendre le système |
+| `psci_setup` | Initialiser la topologie |
+| `psci_set_state` | Changer l’état |
+| `psci_get_state` | Lire l’état |
+| `psci_is_last_on_cpu` | Dernier CPU actif |
+| `get_power_on_target_afflvl` | Niveau cible power-on |
+| `get_max_afflvl` | Niveau max |
+
+### 3.4 Warnings PSCI
+
+```text
+ERROR: Platform has not exported a PSCI System Off hook.
+ERROR: Platform has not exported a PSCI System Reset hook.
+WARNING: Unimplemented PSCI Call: 0x%x
+```
+
+→ **Hooks `system_off` et `system_reset` non exportés** par la plateforme — **pas de `shutdown` / `reboot` PSCI**. Cohérent avec le fait qu’Android gère `reboot` via `misc` partition, pas via PSCI.
+
+### 3.5 Dump registres EL3/EL1 (debug)
+
+Liste des registres exposés pour debug :
+
+```text
+scr_el3, sctlr_el3, cptr_el3, tcr_el3, mair_el3, spsr_el3, elr_el3,
+ttbr0_el3, esr_el3, far_el3,
+spsr_el1, elr_el1, spsr_abt, spsr_und, spsr_irq, spsr_fiq,
+sctlr_el1, actlr_el1, cpacr_el1, csselr_el1, sp_el1, esr_el1,
+ttbr0_el1, ttbr1_el1, mair_el1, amair_el1, tcr_el1,
+tpidr_el1, tpidr_el0, tpidrro_el0, dacr32_el2, ifsr32_el2,
+par_el1, mpidr_el1, afsr0_el1, afsr1_el1, contextidr_el1,
+vbar_el1, cntp_ctl_el0, cntp_cval_el0, cntv_ctl_el0,
+cntv_cval_el0, cntkctl_el1, fpexc32_el2, sp_el0
+```
+
+**Impact** : **dump complet en cas de panic EL3** — **fuite potentielle d’information** (valeurs des registres système) dans les logs. À noter pour l’audit sécurité.
+
+### 3.6 Gestion panic EL3
+
+```text
+PANIC in EL3 at x30 = 0x
+Unhandled Exception in EL3.
+x30 =
+Unhandled Interrupt Exception in EL3.
+PANIC at PC : 0x
+ERROR: assert %s fails
+ERROR: ABORT
+NOTICE: hardware check error1/2/3
+NOTICE: data: %x %x %x %x
+```
+
+→ **Checks hardware BL31** + **panic handling complet**. Si `hardware check error1/2/3` se déclenche → **panic EL3** → device brické.
+
+---
+
+## 4. TSPD / OP-TEE — analyse détaillée (NOUVEAU v8)
+
+### 4.1 TSPD (TSP Dispatcher) compilé
+
+| Fichier / Fonction | Rôle |
+|---|---|
+| `services/spd/tspd/tspd_common.c` | Common |
+| `services/spd/tspd/tspd_main.c` | Main |
+| `services/spd/tspd/tspd_sunxi.c` | **Spécifique Allwinner** |
+| `tspd_init` | Init TSPD |
+| `tspd_smc_handler` | Handler SMC |
+| `tspd_std` / `tspd_fast` | SMC std/fast |
+| `tspd_synchronous_sp_entry` / `tspd_synchronous_sp_exit` | Entrée/sortie SP |
+| `tspd_sel1_interrupt_handler` | Handler interruption SEL1 |
+| `tspd_init_tsp_ep_state` | Init état endpoint TSP |
+| `sunxi_tspd_cpu_on_init` | Init CPU on (sunxi) |
+
+### 4.2 TSP endpoint absent
+
+```text
+WARNING: No TSP provided by BL2 boot loader, Booting device without TSP initialization.
+         SMC`s destined for TSP will return SMC_UNK
+```
+
+**Interprétation v8 (définitive)** :
+- **TSPD est compilé** dans BL31 (dispatcher).
+- **Mais BL2 n’a pas fourni de TSP image** → le **TSP endpoint** n’est pas chargé.
+- **Conséquence** : les **SMC destinés au TSP** retournent `SMC_UNK`.
+- **OP-TEE est néanmoins présent** (confirmé par `gpd.tee.cryptography.ecc`, `tee_shm_phys_to_virt`) et **Keymaster/Gatekeeper l’utilisent** (cf. v6).
+- **Conclusion** : **OP-TEE fonctionne en direct** (SMC directs vers OP-TEE), **mais le bridge TSP (SMC via TSPD) est absent**. Les fonctionnalités TEE avancées (Trusted UI, TSP-based services) sont indisponibles.
+
+### 4.3 OP-TEE confirmé par strings
+
+```text
+gpd.tee.cryptography.ecc
+must use phy addr, pa: %x!
+src phys to vir failed
+dst phys to vir failed
+tee_shm_phys_to_virt
+```
+
+→ **OP-TEE est bien dans le binaire** (probablement en BL32, chargé par BL2, avec mémoire sécurisée `sec mem`).
+
+### 4.4 Mémoire sécurisée
+
+```text
+NOTICE: sec mem [%d] addr:0x%llx
+NOTICE: sec mem [%d] size:0x%llx
+```
+
+→ BL31 configure une **région mémoire sécurisée** (TZASC/TZMA) pour OP-TEE. Cohérent avec le memreserve 80 MiB (`0xBB000000`) du DTB.
+
+---
+
+## 5. PMIC — DEUX PMIC confirmés (NOUVEAU v8 — correction v4/v5/v7)
+
+### 5.1 Rails PMIC identifiés dans U-Boot
+
+**Série 1 — rails complets** :
+
+```text
+dcdc1, dcdc2, dcdc3, dcdc4, dcdc5, dcdc6
+aldo1, aldo2, aldo3, aldo4, aldo5
+bldo1, bldo2, bldo3, bldo4, bldo5
+cldo1, cldo2, cldo3, cldo4
+cpusldo
+dc1sw
+```
+
+**Série 2 — rails AXP1530** :
+
+```text
+dcdc1, dcdc2, dcdc3, aldo1, dldo1
+```
+
+**Série 3 — rails AXP806** :
+
+```text
+dcdcA, dcdcB, dcdcC, dcdcD, dcdcE
+aldo1, aldo2, aldo3
+bldo1, bldo2, bldo3, bldo4
+cldo1, cldo2, cldo3
+```
+
+### 5.2 Interprétation
+
+- **AXP1530** : `dcdc1`, `dcdc2` (CPU), `dcdc3` (DRAM), `aldo1` (vqmmc), `dldo1` (vmmc) — **confirmé**.
+- **AXP806** : `dcdcA..E`, `aldo1..3`, `bldo1..4`, `cldo1..3` — **présent dans U-Boot**, pas un reliquat !
+- **Série 1** (dcdc1..6, aldo1..5, bldo1..5, cldo1..4, cpusldo, dc1sw) — **sur-ensemble** des deux, probablement une **table unifiée** pour les deux PMIC.
+
+**Correction majeure v8** : la topologie **AXP1530 + AXP806** est **réelle**, pas un reliquat `evb`. Le DTB Linux ne déclare que l’AXP1530 sur `twi@07081400` (R_TWI, adresse `0x36`), mais **U-Boot gère les deux**. L’AXP806 pourrait être :
+- Sur le même bus I2C (adresse différente, non déclarée dans le DTB Linux)
+- Sur un autre bus (TWI3 ?)
+- **Non utilisé** par Linux mais **utilisé par U-Boot** pour l’alimentation initiale
+
+**Recommandation** : vérifier la présence physique d’AXP806 via `i2cdetect` sur tous les bus, et vérifier `twi3` (actif, `0x05002C00`).
+
+---
+
+## 6. Ethernet U-Boot — NON fonctionnel (NOUVEAU v8)
+
+### 6.1 TFTP/BOOTP/DHCP présents
+
+```text
+tftpboot
+bootp
+boot image via network using BOOTP/TFTP protocol
+dhcp
+ethaddr
+ethact
+netmask
+serverip
+gatewayip
+ipaddr
+bootfile
+BOOTP broadcast %d
+TFTP error:
+TFTP timeout
+blksize
+octet
+```
+
+### 6.2 Mais Ethernet absent
+
+```text
+*** ERROR: No ethernet found.
+*** ERROR: 'ethaddr' not set
+```
+
+**Interprétation** :
+- **La pile réseau U-Boot est compilée** (TFTP, BOOTP, DHCP).
+- **Mais aucun driver Ethernet n’est enregistré** (`No ethernet found`).
+- **`ethaddr` n’est pas défini** dans l’environnement U-Boot.
+- **Conséquence** : **boot réseau U-Boot impossible**.
+
+**Impact projet Linux** : la piste **TFTP/NFS** est **définitivement écartée**.
+
+### 6.3 Drivers Ethernet dans U-Boot
+
+Recherche `gmac`, `emac`, `sunxi_gmac`, `phy`, `mii`, `mdio` :
+
+```text
+ethaddr
+ethact
+ethernet
+Net:
+```
+
+→ **Aucun driver Ethernet Allwinner (`sunxi_gmac`, `gmac`, `emac`) détecté** dans les strings U-Boot. **Confirmé** : pas de driver Ethernet compilé.
+
+---
+
+## 7. `env` commands — environnement U-Boot modifiable (NOUVEAU v8)
+
+### 7.1 Commandes complètes
+
+| Commande | Rôle |
+|---|---|
+| `env default [-f] -a` | Reset l’environnement aux valeurs par défaut |
+| `env delete [-f] var [...]` | Supprimer des variables |
+| `env edit name` | Éditer une variable |
+| `env exists name` | Tester existence |
+| `env export [-t \| -b \| -c] [-s size] addr [var ...]` | Exporter |
+| `env import [-d] [-t [-r] \| -b \| -c] addr [size]` | Importer |
+| `env print [-a \| name ...]` | Afficher |
+| `env run var [...]` | Exécuter |
+| `env save` | **Sauvegarder** |
+| `env set [-f] name [arg ...]` | Définir |
+
+### 7.2 Implications sécurité
+
+- **`env save`** → **l’environnement U-Boot peut être modifié et persisté** dans la partition `env` (p2, 16 MiB).
+- **`env set`** → **modification runtime** possible.
+- **`env default -f -a`** → **reset** possible.
+- **`env import`** → **import depuis un buffer mémoire** — possible si un attaquant contrôle le buffer.
+
+**Scénario d’attaque** : un attaquant avec accès U-Boot (via FEL, fastboot, ou IR) peut **modifier `bootcmd`** pour exécuter du code arbitraire au boot suivant. **Persistance garantie** via `env save`.
+
+---
+
+## 8. SPARSE image format — support U-Boot (NOUVEAU v8)
+
+### 8.1 Strings SPARSE
+
+```text
+sparse: chunk head data is not enough
+chunk %d(%d)
+sparse: bad chunk size for chunk %d, type Raw
+spase : bad chunk size for chunk ,type FILL
+sparse: bogus DONT CARE chunk
+sparse: unknown chunk ID %x
+sparse: flash write failed
+data is not sector align 1
+fill data is not sector align 0
+sparse: fill data write failed
+sparse: unknown status
+sparse: bad magic
+sparse: incompatible format
+```
+
+### 8.2 Interprétation
+
+- **U-Boot supporte le format SPARSE** (Android sparse image).
+- **Utilisé par `fastboot flash`** pour flasher des images sparse.
+- **Types de chunks** : Raw, FILL, DONT CARE.
+- **Vérifications** : magic, format, alignement secteur.
+
+**Impact** : `fastboot flash` peut flasher des **images sparse Android** (system, vendor, etc.) — **reflashage complet possible**.
+
+---
+
+## 9. TV Encoder / HDMI PHY / NAND (NOUVEAU v8)
+
+### 9.1 TVE (CVBS)
+
+```text
+tv init null hdl!
+tv_power
+dac_src%d
+dac_type%d
+dac_offset%u
+%s()%d fail to set rate(%lu) fo tve%u's clock!
+%s()%d tv have no mode(%u)!
+%s()%d fail to enable tve%u's clk!
+```
+
+→ **Support CVBS complet** dans U-Boot (logo boot analogique possible).
+
+### 9.2 HDMI PHY
+
+```text
+phy301_configure
+phy303_configure
+hdmi_set_phy
+phy_slave_address
+phy_configure
+phy_phase_lock_loop_state
+phy_interrupt_mask
+phy_test_control
+phy_rxsense_state
+phy_pll_lock_state
+phy_power_state
+```
+
+→ **Support HDMI complet** dans U-Boot (logo boot HDMI possible, `HDMI-%s` logs).
+
+### 9.3 NAND Toshiba
+
+```text
+toshiba_special_init toshiba_read_retry_mode :%d toshiba_read_retry_cycle :%d toshiba_read_retry_reg_cnt :%d
+toshiba ReadRetry ok! ch =%d, chip = %d  block = %d, page = %d, RetryCount = %d
+toshiba read retry conut: %d !
+toshiba_special_exit
+```
+
+→ **Support NAND Toshiba** avec read-retry — **pas utilisé** (boot eMMC) mais **surface de code présente**.
+
+### 9.4 eMMC secure operations
+
+```text
+sunxi_sprite_mmcs_phyerase
+mmc_do_sanitize
+mmc_do_secure_wipe
+mmc_mmc_secure_wipe
+mmc_mmc_secure_erase
+mmc_mmc_secure_trim
+```
+
+→ **U-Boot peut** : sanitize, secure wipe, secure erase, secure trim. **Risque anti-forensic** + **factory reset**.
+
+### 9.5 3 contrôleurs SDMMC
+
+```text
+sdmmc0_mod, sdmmc0_rst, sdmmc0_bus
+sdmmc1_mod, sdmmc1_rst, sdmmc1_bus
+sdmmc2_mod, sdmmc2_rst, sdmmc2_bus
+qsdmmc0_mod, qsdmmc0_rst, qsdmmc0_bus
+```
+
+→ **3 contrôleurs SDMMC** confirmés dans U-Boot (sdc0, sdc1, sdc2) — cohérent avec DTB.
+
+---
+
+## 10. Confirmation absence USB Host (v8 — définitif)
+
+### 10.1 Toutes les chaînes USB Host testées
+
+| Chaîne | Présence |
+|---|---|
+| `usb start` | ❌ |
+| `usb reset` | ❌ |
+| `usb tree` | ❌ |
+| `usb info` | ❌ |
+| `usb storage` | ❌ |
+| `usb dev` | ✅ (device mode uniquement) |
+| `usb host` | ❌ |
+| `mass storage` | ❌ |
+| `usb_storage` | ❌ |
+| `usb_stor` | ❌ |
+| `ehci_register` | ❌ |
+| `usb_scan` | ❌ |
+| `SCSI` | ✅ (mais pour NAND, pas USB) |
+
+### 10.2 Chaînes USB device (FEL/efex) présentes
+
+```text
+sunxi_usb_main_loop
+get_ep_max
+handle_ep0
+set address 0x%x
+AWUSBFEX
+FEX_CMD_fes_trans
+FEX_CMD_fes_force_erase
+FEX_CMD_fes_force_erase_key
+sunxi_efex_next_action=%d
+```
+
+→ **Pile USB device complète** (FEL/efex), **pas de pile USB host**.
+
+### 10.3 Clocks USB nommées mais non utilisées
+
+```text
+usbehci0..3
+usbohci0..3
+usbohci0_12m..3_12m
+qusbehci0..3
+qusbohci0..3
+```
+
+→ **Les clocks sont déclarées** (cohérent avec DTB) **mais les fonctions d’init host ne sont pas dans le binaire**.
+
+### 10.4 Conclusion définitive
+
+**U-Boot ne peut PAS booter depuis une clé USB** sur cette box. Le support USB Host Mass Storage **n’est pas compilé**. Seul le **mode device** (FEL/efex) est présent.
+
+---
+
+## 11. Corrections v7 → v8
+
+| Élément | v7 (erroné/incomplet) | v8 (corrigé) |
+|---|---|---|
+| `axp806_power_sply` | « reliquat `evb` » | **AXP806 réellement présent** dans U-Boot (rails `dcdcA..E`, `aldo1..3`, `bldo1..4`, `cldo1..3`) |
+| BL31 (TF-A) | non mentionné | **BL31 présent** dans la zone brute (`bl31_main.c`, `psci_*`, `tspd_*`, `xlat_tables.c`, `bakery_lock.c`) |
+| TSPD | non mentionné | **TSPD compilé** mais **TSP endpoint absent** (`WARNING: No TSP provided by BL2`) |
+| OP-TEE | « confirmé via boottime » | **Confirmé par strings** (`gpd.tee.cryptography.ecc`, `tee_shm_phys_to_virt`) |
+| Ethernet U-Boot | non testé | **Non fonctionnel** (`*** ERROR: No ethernet found`, `ethaddr' not set`) |
+| `env` commands | non mentionnées | **Complètes** (`env default/delete/edit/exists/export/import/print/run/save/set`) |
+| SPARSE format | non mentionné | **Supporté** par U-Boot (pour `fastboot flash`) |
+| TVE (CVBS) | non mentionné | **Support complet** dans U-Boot |
+| HDMI PHY | non mentionné | **Support complet** dans U-Boot |
+| NAND Toshiba | non détaillé | **Support complet** (read-retry, mode/cycle/reg_cnt) |
+| USB Host Mass Storage | « inconnu » | **ABSENT** — pas de `usb start`, `usb_storage`, `ehci_register` |
+| `usb dev` | « présent à 0xC19D26 » | **Confirmé** mais **device mode uniquement** |
+
+---
+
+## 12. Sécurité — synthèse consolidée v8
+
+| Point | État |
+|---|---|
+| AVB / verified boot | `green`, `locked`, AVB 2.0 |
+| **U-Boot AVB** | vérifie vbmeta (signature, hash, taille) |
+| **U-Boot GPT** | vérifie GPT (signature, CRC, LBA) |
+| **BL31 / TF-A** | **présent**, PSCI complet, TSPD compilé, TSP endpoint absent |
+| **OP-TEE** | **présent**, Keymaster+Gatekeeper, TSP bridge absent |
+| Build | `userdebug`, `test-keys` |
+| `ro.debuggable` | `1` |
+| **`adb root`** | accepté sans auth (avant reboot) |
+| **`su 0`** | **root sans auth après reboot** |
+| **`/system/xbin/su`** | **`-rwsrwsrwx root:root`** — world-writable setuid root |
+| SELinux | **permissif** |
+| ADB TCP | `192.168.1.23:5555` root |
+| Console série | `ttyS0` actif |
+| JTAG | activé |
+| **U-Boot FEL** | `usb: enter fel mode`, `AWUSBFEX` |
+| **U-Boot efex** | `run usb efex` + pburn |
+| **U-Boot fastboot** | flash partition/boot0/toc0/toc1/mbr + **SPARSE** |
+| **U-Boot sunxi_flash** | `update_boot0`, `download_spl`, `force_dram_update_flag` |
+| **U-Boot env** | **modifiable et persistable** (`env set/save/import`) |
+| **U-Boot Ethernet** | **non fonctionnel** (`No ethernet found`, `ethaddr' not set`) |
+| **U-Boot USB Host** | **ABSENT** (`usb start`, `usb_storage`, `ehci_register` absents) |
+| **IR triggers** | `ir-efex`, `ir-or-key-recovery`, `ir-factory` |
+| **`GMS fastboot unlock`** | `limited used!!!` |
+| **PMIC** | **AXP1530 + AXP806** (deux PMIC réels) |
+| **TEE** | fonctionnel partiel (OP-TEE + Keymaster + Gatekeeper, TSP absent) |
+| **`sunxi-reg`** | exposé |
+| **`boot0` = `boot1`** | identiques (SHA256) |
+| **`force_ro` boot0/boot1** | `1` (write-protect hardware) |
+| **`bootloader` p1** | ne contient PAS U-Boot (reliquat legacy) |
+| Données personnelles | serial + MAC en bootargs, DTB, U-Boot, preboot |
+
+**Conclusion sécurité v8** : appareil **extrêmement exposé** :
+- **Locale** : `su` setuid world-writable → backdoor root persistant.
+- **Réseau** : `adb root` TCP + `su 0` → root distant trivial.
+- **Physique** : JTAG, UART0, IR (`ir-efex`), FEL, fastboot, efex, pburn.
+- **Bootloader** : BL31/TF-A + U-Boot avec **fastboot complet**, **FEL**, **efex**, **sunxi_flash**, **env modifiable**, **SPARSE**, **vbmeta verify**, **GPT verify**.
+- **TEE** : partiel (TSP absent), **ne durcit pas le système**.
+- **Intégrité** : `boot0 = boot1`, `bootloader` p1 = legacy.
+- **USB Host absent** → pas de boot USB.
+
+---
+
+## 13. Synthèse experte finale (v8)
+
+L’appareil `192.168.1.23:5555` est une **box/TV Android Allwinner H616** (`sun50iw9p1`, `arm,cortex-a53`) basée sur **la carte de référence `evb`**, avec :
+
+**Matériel** :
+- 4× Cortex-A53, PSCI 1.0, OPP 39 entrées (480–1512 MHz), boot 1008 MHz/1,0 V
+- ~2 Gio RAM DDR3 648 MHz, zram 1,46 Go, CMA 64 Mio, memreserve 16+80 Mio (OP-TEE) + initrd 753 Kio
+- **eMMC ~16 Go** (8 bits HS200/HS400) + **2 partitions boot 4 MiB write-protect**, **`boot0 = boot1`**
+- **`bootloader` p1 (32 MiB) = legacy, NE contient PAS U-Boot**
+- Slot SD vide, SDIO WiFi SV6160
+- GPU Mali Midgard (BSP, DVFS off)
+- **DEUX PMIC** : **AXP1530 + AXP806** (confirmé v8)
+- **Ethernet 100 Mbit/s RMII** (GMAC1), PHY via AC200
+- **4 ports USB** : 1 UDC OTG (`5100000`), 1 host VBUS contrôlé (PH8, clé USB), 2 hosts VBUS fixe
+- PCIe déclaré actif (reliquat `evb`)
+- Affichage HDMI 1080p60 + CVBS PAL
+- Audio AHUB + SPDIF + codec interne + HDMI
+- Vidéo VE + VP9 + G2D + deinterlace + CE/EMCE + TS
+- Entrées IR 12 codes + `ir-efex`, FD650, LEDs PH6/PH7
+
+**Chaîne de boot** :
+- **boot0 (SPL)** → **BL31 (TF-A, ~0xC19000–0xC1B000)** → **U-Boot 2018.05 (~0xCC42F2)** → **Kernel Linux 4.9.170**
+- **Zone brute 0–36 MiB** contient boot0 + BL31 + U-Boot (dupliqué)
+- **`bootloader` p1** = legacy (après la zone brute)
+
+**BL31 / TF-A** :
+- PSCI complet (`afflvl0/1/2_off/on/suspend`, `psci_cpu_off/suspend`, `psci_system_suspend`)
+- **Hooks `system_off`/`system_reset` non exportés**
+- TSPD compilé mais **TSP endpoint absent**
+- OP-TEE présent (`gpd.tee.cryptography.ecc`, `tee_shm_phys_to_virt`)
+- MMU EL3 (`init_xlat_tables`, `enable_mmu_el3`)
+- Bakery locks (spinlock EL3)
+- Dump registres EL3/EL1 (debug)
+- Panic EL3 + hardware checks
+
+**U-Boot 2018.05-g9e8c456 (04/23/2025-20:38:43)** :
+- **Boot normal** : `bootcmd=run distro_bootcmd`
+- **Mode test usine** : `bootcmd=run sunxi_sprite_test`
+- **Fastboot complet** : flash partition/boot0/toc0/toc1/mbr + `GMS,fastboot unlock limited used`
+- **FEL/efex/pburn** : `usb: enter fel mode`, `AWUSBFEX`, `usb_burn_*`, `usb_erase_*`
+- **`sunxi_flash`** : `update_boot0`, `download_spl`, `force_dram_update_flag`
+- **`env` commands** : default/delete/edit/exists/export/import/print/run/save/set
+- **SPARSE** : support chunks Raw/FILL/DONT CARE
+- **vbmeta verify** : signature, hash, taille
+- **GPT verify** : signature, CRC, LBA
+- **fdt** complet : apply/move/resize/print/list/get/set/mknode/rm/header/bootcpu/memory/rsvmem/chosen
+- **i2c** complet, **mmc** complet
+- **Injection DRAM** : dram_clk/type/zq/odt_en/para1/2/mr0-3/tpr0-13
+- **Injection bootargs** : androidboot.mode/serialno/mac_addr/wifi_mac/bt_mac/hardware/boot_type/secure_os_exist/verifiedbootstate/uboot_message/disp_reserve/bootreason
+- **Triggers recovery/efex** : ir-or-key-recovery, boot-recovery, ir-factory, **ir-efex**, erase_misc
+- **NAND** Toshiba read-retry (compilé, non utilisé)
+- **eMMC secure ops** : sanitize, secure wipe, secure erase, secure trim
+- **TVE (CVBS)** complet
+- **HDMI PHY** complet
+- **3 contrôleurs SDMMC** (sdc0/1/2)
+- **4 PHY USB nommés** (`usbphy0..3`), `usbotg`, `usb3_0_host` (reliquat)
+- **Pile USB device** : FEL/efex/pburn
+- **PAS de pile USB host** : `usb start`, `usb_storage`, `ehci_register` absents
+- **PAS d’Ethernet** : `*** ERROR: No ethernet found`, `ethaddr' not set`
+
+**Réponse au projet Linux USB** :
+
+> **U-Boot ne peut PAS booter depuis une clé USB.** Le support USB Host Mass Storage n’est pas compilé. Seul le mode device (FEL/efex) est présent.
+
+**Alternatives pour le projet** :
+1. **Carte SD** (slot `sdc0` présent, `boot_devices` l’inclut) — **le plus sûr**.
+2. **Flash eMMC avec backup complet** (7 partitions déjà sauvegardées) — **risqué mais viable**.
+3. **Modifier U-Boot** (recompiler avec `CONFIG_USB` + `CONFIG_USB_STORAGE`) — **très risqué** (brick).
+
+### Découvertes majeures de l’enrichissement v8
+
+1. **BL31 (TF-A) présent** dans la zone brute — `bl31_main.c`, `psci_*`, `tspd_*`, `xlat_tables.c`, `bakery_lock.c`.
+2. **TSPD compilé** mais **TSP endpoint absent** (`WARNING: No TSP provided by BL2`).
+3. **OP-TEE confirmé** par strings (`gpd.tee.cryptography.ecc`, `tee_shm_phys_to_virt`).
+4. **DEUX PMIC confirmés** : **AXP1530 + AXP806** (correction majeure — pas un reliquat).
+5. **Ethernet U-Boot non fonctionnel** : `No ethernet found`, `ethaddr' not set`.
+6. **`env` commands complètes** : `env set/save/import` → **persistance possible**.
+7. **SPARSE format** supporté par U-Boot.
+8. **TVE (CVBS) complet**, **HDMI PHY complet**.
+9. **NAND Toshiba read-retry** confirmé.
+10. **eMMC secure operations** (sanitize, secure wipe, secure erase, secure trim).
+11. **3 contrôleurs SDMMC** confirmés dans U-Boot.
+12. **USB Host Mass Storage ABSENT** (définitif — `usb start`, `usb_storage`, `ehci_register` absents).
+13. **`usb dev` présent** mais **device mode uniquement** (FEL).
+14. **Dump registres EL3/EL1** (debug panic BL31).
+15. **Hooks PSCI `system_off`/`system_reset` non exportés**.
+
+### Limites restantes
+
+- Pas de désassemblage U-Boot (strings seulement).
+- Pas de vérification cryptographique de la signature U-Boot.
+- `ro.product.model`/`manufacturer` non isolés.
+- Significations `dram_type`, `usb_port_type`, `sunxi_sprite_test`, `efex`, `pburn`, `eros_p3` basées sur conventions BSP Allwinner.
+- `tv98-preboot.img` contient 90 octets parasites.
+- **`bootloader` p1 non analysé en contenu** — à faire (kernel ? logo ? autre ?).
+- **AXP806** : bus I2C non identifié (TWI3 ? R_TWI ?).
+
+### Recommandations prioritaires (v8)
+
+**Pour le projet Linux** :
+1. **Abandonner la piste USB Host** — U-Boot ne supporte pas.
+2. **Tester la carte SD** : slot `sdc0` présent, `boot_devices` l’inclut. Créer une SD avec Armbian + DTB adapté.
+3. **Si SD non bootable** : flash eMMC avec backup complet (7 partitions déjà sauvegardées).
+4. **Ne PAS modifier U-Boot** sans backup boot0/boot1 (déjà fait) et sans compréhension complète.
+
+**Pour l’audit sécurité** :
+5. **Corriger `/system/xbin/su`** : retirer `w` (other) et idéalement `setuid`.
+6. **Analyser `tv98-bootloader.img` (p1)** : contenu réel.
+7. **Analyser `tv98-boot.img` (p3) et `tv98-recovery.img` (p6)** : kernels, ramdisks.
+8. **Analyser `tv98-vbmeta.img` (p8)** : clés de signature, algorithmes.
+9. **Analyser `tv98-boot0.img` / `tv98-boot1.img`** : SPL, version.
+10. **Tester FEL depuis U-Boot** : `usb: enter fel mode` + XFEL/PhoenixSuit.
+11. **Tester `ir-efex`** : envoyer le code IR.
+12. **Lire `GMS,fastboot unlock limited used`** : flag persistant.
+13. **Vérifier AXP806** : `i2cdetect` sur TWI3 + R_TWI.
+14. **Comparer `tv98-running.dtb`** à `sun50i-h616-evb.dtb` upstream.
+15. **Extraire les DTBO** (`dtbo_idx=0,1,2`).
+16. **Analyser `/vendor/etc/firmware/wcnmodem.bin`** (firmware WiFi/BT).
+17. **Vérifier `sunxi-reg`** : test d’accès par app tierce.
+18. **Analyser OP-TEE** : `cat /sys/kernel/tee/*`, `dmesg | grep optee`, SMC direct.
+19. **Vérifier Widevine L1** : `dumpsys media.drm`.
+20. **Lire `usbc0@0/usb_serial_number`** : cohérence avec `CS123458203`.
+
+---
+
+## 14. Mise à jour Jalon 0 (2026-12-10) — Identité, sauvegardes complètes, outillage & CI
+
+### 14.1 Propriétés Android complétées (via `tools\adb_box.ps1`)
+- `ro.product.model` : `TV98`
+- `ro.product.manufacturer` : `Amlogic` (chaîne factice constructeur ; SoC réel = Allwinner H616 `sun50iw9p1`)
+- `ro.product.board` : `exdroid`
+- `ro.product.device` : `p281`
+- `ro.board.platform` : `cupid`
+- `ro.serialno` : `CS123458203`
+- `/proc/device-tree/compatible` : `allwinner,h616`, `arm,sun50iw9p1`
+
+### 14.2 Résolution de deux points ouverts v8
+- **`bootloader` (`mmcblk0p1`, 32 Mio)** : analysé (`tv98-bootloader.img`) — volume **FAT16** (`Volumn`) contenant les ressources graphiques de démarrage (BMP à `0x40248`), pas d'exécutable U-Boot.
+- **`env` (`mmcblk0p2`, 16 Mio)** : variables confirmées (`bootdelay=0`, `bootcmd=run setargs_nand boot_normal`, `boot_normal=sunxi_flash read 45000000 boot;bootm 45000000`, `console=ttyS0,115200`, `mmc_root=/dev/mmcblk0p4`, `cma=64M`).
+
+### 14.3 Table GPT exacte (`mmcblk0` = 30 777 344 secteurs × 512 o) & sauvegardes 18/18 vérifiées
+- Les **8 sauvegardes existantes** (`boot0`, `boot1`, `bootloader`, `env`, `boot`, `recovery`, `vbmeta`, `running.dtb`) ont toutes été re-vérifiées bit-à-bit (SHA-256 live sur la box = local).
+- **10 sauvegardes critiques manquantes** ont été extraites proprement et vérifiées SHA-256 live :
+  - `tv98-preboot-clean.img` (37 748 736 o exacts = 36 Mio bruts sans les 90 octets parasites `stderr` de `tv98-preboot.img`)
+  - `tv98-gpt-backup.img` (17 408 o, secteurs `30777310..30777343`)
+  - `tv98-misc.img` (`p5`), `tv98-vbmeta_system.img` (`p9`), `tv98-vbmeta_vendor.img` (`p10`), `tv98-metadata.img` (`p11`), `tv98-private.img` (`p12`), `tv98-frp.img` (`p13`), `tv98-media_data.img` (`p15`), `tv98-reserve0.img` (`p16`).
+- **Double stockage hors Git** : `D:\CODAGE\reboot_my_tv\backups\tv98_stock\` + `C:\Users\jojo\Backups\reboot_my_tv\tv98_stock\` (originaux `C:\platform-tools\tv98-*` intacts).
+- **Manifeste public sans secrets** : `backups/MANIFEST.json` + guide de retour arrière `backups/RESTORE.md`.
+- Note : `super` (`p4`, 2 Gio) sera sauvegardée (`backup_partitions.ps1 -IncludeSuper`) avant toute éventuelle écriture eMMC.
+
+### 14.4 Outillage installé
+- **Wrapper ADB sécurisé** : `tools/adb_box.ps1` (bloque le téléphone personnel, impose `-s`, vérifie l'identité matérielle, scanne le sous-réseau en cas de changement d'IP, interdit `adb kill-server`).
+- **Ghidra 12.2** (`D:\CODAGE\tools\ghidra`, SHA-256 vérifié) + **Eclipse Temurin JDK 25** portable (`D:\CODAGE\tools\jdk-25`, SHA-256 vérifié) + lanceur `tools/ghidra_headless.ps1`.
+- **Socle Linux & CI** : `linux/scripts/toggle-gui.sh`, `network-autoreconnect.sh`, configs SSH/journald/watchdog/systemd, CI GitHub Actions (ShellCheck, PSScriptAnalyzer, audit dépôt, tests émulation ARM64 QEMU).

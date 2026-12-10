@@ -1,0 +1,33 @@
+# ==============================================================================
+# SECURITE : NE JAMAIS COMMITER LES DUMPS DE PARTITIONS (MAC, SERIALS, CLES DRM)
+# ==============================================================================
+backups/tv98_stock/
+*.img
+*.img.gz
+*.img.xz
+*.img.part
+*.bin
+*.dtb
+*.dtbo
+*.raw
+*.dump
+*.tar.gz
+*.zip
+*.7z
+
+# Etat local reseau/appareil (IP dynamique, serial, identifiants)
+tools/box_state.json
+
+# Projets et caches Ghidra
+*.gpr
+*.rep/
+ghidra_projects/
+
+# OS / Editeurs / Temporaires
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+__pycache__/
+*.pyc
+.venv/
