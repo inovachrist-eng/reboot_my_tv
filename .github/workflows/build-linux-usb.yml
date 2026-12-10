@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       KERNEL_VER: "6.12.11"
-      IMG_SIZE_MB: "2800"
+      IMG_SIZE_MB: "2600"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -52,12 +52,12 @@ jobs:
           dtc -I dts -O dtb -o /tmp/sun50i-h616-tv98.dtb /tmp/sun50i-h616-tv98.dts.preprocessed
           ls -lh /tmp/sun50i-h616-tv98.dtb
 
-      - name: Construire rootfs Debian 12 Bookworm ARM64 (kernel 6.12 backports + XFCE TV + Mode 24/24)
+      - name: Construire rootfs Debian 12 Bookworm ARM64 (kernel 6.12 + XFCE TV + Mode 24/24)
         run: |
           set -euo pipefail
           ROOTFS="/tmp/tv98_rootfs"
           sudo mkdir -p "$ROOTFS"
-          sudo debootstrap --arch=arm64 --foreign bookworm "$ROOTFS" http://deb.debian.org/debian
+          sudo debootstrap --arch=arm64 --variant=minbase --foreign bookworm "$ROOTFS" http://deb.debian.org/debian
           sudo chroot "$ROOTFS" /debootstrap/debootstrap --second-stage
 
           sudo tee "$ROOTFS/etc/apt/sources.list" >/dev/null <<'EOF'
@@ -67,80 +67,15 @@ jobs:
           deb http://security.debian.org/debian-security bookworm-security main contrib non-free non-free-firmware
           EOF
 
+          sudo install -m 755 linux/scripts/chroot-configure.sh "$ROOTFS/tmp/chroot-configure.sh"
+
           sudo mount --bind /dev "$ROOTFS/dev"
           sudo mount --bind /proc "$ROOTFS/proc"
           sudo mount --bind /sys "$ROOTFS/sys"
+          trap 'sudo umount "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev" 2>/dev/null || true' EXIT
 
-          sudo chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c '
-            apt-get update -qq
-
-            # Noyau Linux 6.12 officiel Debian (backports) avec tous les pilotes USB/Wi-Fi/Ethernet/H616
-            apt-get install -y -qq --no-install-recommends -t bookworm-backports \
-              linux-image-arm64 initramfs-tools
-
-            # Base systeme + reseau + mode 24/24 + interface TV legere XFCE
-            apt-get install -y -qq --no-install-recommends \
-              systemd systemd-sysv udev dbus sudo locales tzdata ca-certificates \
-              openssh-server network-manager avahi-daemon iputils-ping curl git htop nano \
-              cloud-guest-utils e2fsprogs dosfstools zram-tools ufw python3 \
-              xserver-xorg-core xserver-xorg-video-fbdev xserver-xorg-input-libinput \
-              lightdm lightdm-gtk-greeter xfce4-session xfwm4 xfdesktop4 xfce4-panel \
-              xfce4-terminal xfce4-settings thunar mousepad xinit fonts-dejavu-core \
-              adwaita-icon-theme-full policykit-1
-
-            # S assurer que les pilotes USB/MMC/H616 sont dans l initramfs Debian
-            cat <<MODS >> /etc/initramfs-tools/modules
-            ehci_hcd
-            ehci_platform
-            ohci_hcd
-            ohci_platform
-            phy_sun4i_usb
-            usb_storage
-            uas
-            sd_mod
-            sunxi_mmc
-            axp20x_i2c
-            axp20x_regulator
-            simpledrm
-            MODS
-            update-initramfs -u -k all
-
-            echo "tv98" > /etc/hostname
-            printf "127.0.0.1 localhost\n127.0.1.1 tv98\n" > /etc/hosts
-            sed -i "s/^# *fr_FR.UTF-8/fr_FR.UTF-8/" /etc/locale.gen
-            sed -i "s/^# *en_US.UTF-8/en_US.UTF-8/" /etc/locale.gen
-            locale-gen
-            echo "LANG=fr_FR.UTF-8" > /etc/default/locale
-
-            # Utilisateur tvbox (aucun mot de passe en dur : SSH par cle uniquement, autologin TV local)
-            useradd -m -s /bin/bash -G sudo,video,audio,netdev,plugdev tvbox
-            passwd -l root
-            passwd -l tvbox
-            echo "tvbox ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/tv98-tvbox
-            chmod 440 /etc/sudoers.d/tv98-tvbox
-
-            # Autologin LightDM pour usage TV immediat
-            mkdir -p /etc/lightdm/lightdm.conf.d
-            cat <<LIGHTDM > /etc/lightdm/lightdm.conf.d/50-tv98-autologin.conf
-            [Seat:*]
-            autologin-user=tvbox
-            autologin-user-timeout=0
-            user-session=xfce
-            LIGHTDM
-
-            # ZRAM 50% en LZ4 pour fluidite sur 2 Gio RAM
-            cat <<ZRAM > /etc/default/zramswap
-            ALGO=lz4
-            PERCENT=50
-            PRIORITY=100
-            ZRAM
-
-            systemctl set-default graphical.target
-            systemctl enable ssh NetworkManager avahi-daemon zramswap
-
-            apt-get clean
-            rm -rf /var/lib/apt/lists/*
-          '
+          sudo chroot "$ROOTFS" /tmp/chroot-configure.sh
+          sudo rm -f "$ROOTFS/tmp/chroot-configure.sh"
 
           # Installer scripts et configurations durcies 24/24
           sudo install -m 755 linux/scripts/toggle-gui.sh "$ROOTFS/usr/local/sbin/toggle-gui.sh"
@@ -168,6 +103,7 @@ jobs:
           EOF
 
           sudo umount "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev"
+          trap - EXIT
 
       - name: Creer l'image disque USB bootable (FAT32 TV98BOOT + ext4 TV98ROOT)
         run: |
@@ -190,7 +126,6 @@ jobs:
           sudo mount "${LOOP}p1" /tmp/mnt_boot
           sudo mount "${LOOP}p2" /tmp/mnt_root
 
-          # Extraire noyau + initrd Debian depuis $ROOTFS/boot vers la partition FAT32 TV98BOOT
           VMLINUZ="$(ls -1 "$ROOTFS"/boot/vmlinuz-* | sort -V | tail -n1)"
           INITRD="$(ls -1 "$ROOTFS"/boot/initrd.img-* | sort -V | tail -n1)"
           echo "Noyau Debian : $VMLINUZ"
@@ -211,7 +146,6 @@ jobs:
             APPEND console=ttyS0,115200 console=tty0 root=LABEL=TV98ROOT rootwait rw quiet
           EOF
 
-          # Copier le rootfs Debian (sans dupliquer /boot qui sera monte sur TV98BOOT)
           sudo rm -rf "$ROOTFS"/boot/*
           sudo cp -a "$ROOTFS"/. /tmp/mnt_root/
           sync
