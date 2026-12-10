@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # tv98-firstboot.sh — Initialisation au premier demarrage de la cle USB Linux
+# - Regenere machine-id et les cles d'hote SSH uniques (H13)
+# - Importe la cle SSH publique (/boot/ssh_authorized_keys) et le hash de mot de passe
+#   local (/boot/tv98_passwd_hash) puis les supprime de la partition FAT32 (H10)
+# - Importe une eventuelle config Wi-Fi (/boot/tv98_wifi.nmconnection)
 # - Etend la partition racine ext4 sur toute la capacite de la cle USB
-# - Importe la cle SSH publique depuis /boot/ssh_authorized_keys (sans secret en Git)
 # ==============================================================================
 set -euo pipefail
 
@@ -11,7 +14,18 @@ if [[ -f "$STAMP" ]]; then
     exit 0
 fi
 
-# 1. Importer la cle SSH publique si deposee sur la partition boot FAT32
+# 1. Identite unique : machine-id + cles d'hote SSH (H13)
+if [[ ! -s /etc/machine-id ]]; then
+    systemd-machine-id-setup
+fi
+
+if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+    ssh-keygen -A
+    systemctl try-restart ssh || true
+    logger -t tv98-firstboot "Cles d'hote SSH uniques generees."
+fi
+
+# 2. Importer la cle SSH publique si deposee sur la partition boot FAT32 (H10)
 if [[ -f /boot/ssh_authorized_keys ]]; then
     install -d -m 700 -o tvbox -g tvbox /home/tvbox/.ssh
     cat /boot/ssh_authorized_keys >> /home/tvbox/.ssh/authorized_keys
@@ -22,7 +36,27 @@ if [[ -f /boot/ssh_authorized_keys ]]; then
     logger -t tv98-firstboot "Cle SSH publique importee pour tvbox."
 fi
 
-# 2. Etendre la partition racine (ex: /dev/sda2 ou /dev/mmcblk0p2) sur tout le disque
+# 3. Importer le hash SHA-512 local du mot de passe tvbox (console locale + sudo, zero secret en Git)
+if [[ -f /boot/tv98_passwd_hash ]]; then
+    if grep -Eq '^tvbox:\$6\$' /boot/tv98_passwd_hash; then
+        chpasswd -e < /boot/tv98_passwd_hash
+        logger -t tv98-firstboot "Mot de passe local (hash SHA-512) applique pour tvbox."
+    else
+        logger -t tv98-firstboot "Format invalide dans /boot/tv98_passwd_hash (attendu tvbox:\$6\$...)."
+    fi
+    rm -f /boot/tv98_passwd_hash
+fi
+
+# 4. Importer une connexion Wi-Fi NetworkManager optionnelle deposee localement
+if [[ -f /boot/tv98_wifi.nmconnection ]]; then
+    install -d -m 700 /etc/NetworkManager/system-connections
+    install -m 600 -o root -g root /boot/tv98_wifi.nmconnection /etc/NetworkManager/system-connections/tv98-wifi.nmconnection
+    rm -f /boot/tv98_wifi.nmconnection
+    systemctl try-reload-or-restart NetworkManager || true
+    logger -t tv98-firstboot "Configuration Wi-Fi importee."
+fi
+
+# 5. Etendre la partition racine (ex: /dev/sda2 ou /dev/mmcblk0p2) sur tout le disque
 ROOT_DEV="$(findmnt -n -o SOURCE / || true)"
 if [[ -n "$ROOT_DEV" ]] && command -v growpart >/dev/null 2>&1; then
     DISK="$(lsblk -no PKNAME "$ROOT_DEV" 2>/dev/null | head -n1 || true)"
