@@ -764,6 +764,7 @@ L’appareil `192.168.1.23:5555` est une **box/TV Android Allwinner H616** (`sun
 - `ro.board.platform` : `cupid`
 - `ro.serialno` : `CS123458203`
 - `/proc/device-tree/compatible` : `allwinner,h616`, `arm,sun50iw9p1`
+- Stockage & bus vérifiés : `mmc0` (`sdc2`) = eMMC Samsung `AJNB3R`, `mmc1` (`sdc0`) = slot microSD externe (vide), `mmc2` (`sdc1`) = SDIO Wi-Fi (`mmc2:8800`), bus I2C `/dev/i2c-3` (`twi3`) et `/dev/i2c-5` (`twi5`, `5-0036` = `axp1530`).
 
 ### 14.2 Résolution de deux points ouverts v8
 - **`bootloader` (`mmcblk0p1`, 32 Mio)** : analysé (`tv98-bootloader.img`) — volume **FAT16** (`Volumn`) contenant les ressources graphiques de démarrage (BMP à `0x40248`), pas d'exécutable U-Boot.

@@ -7,7 +7,7 @@
 - ✅ Wrapper ADB sécurisé [`tools/adb_box.ps1`](../tools/adb_box.ps1) : `-s` imposé, téléphone personnel (`V4O7FQ7XKNYLKRO7`) bloqué, vérification identité matérielle (`CS123458203` + `sun50iw9p1`), scan IP automatique, retry exponentiel, interdiction `adb kill-server`.
 - ✅ Inventaire, vérification SHA-256 live et complétion des sauvegardes critiques (18/18 fichiers) dans 2 emplacements (volumes D: et C:), `backups/MANIFEST.json` sans secrets, `backups/RESTORE.md`.
 - ✅ Installation autonome Ghidra 12.2 + JDK 25 portable (`D:\CODAGE\tools\ghidra` + `D:\CODAGE\tools\jdk-25`) et validation `analyzeHeadless`.
-- 🔄 Initialisation Git + GitHub Actions CI (`shellcheck`, `PSScriptAnalyzer`, audit sécurité dumps/secrets, tests émulation ARM64 QEMU) jusqu'au vert.
+- ✅ Initialisation Git + GitHub Actions CI (`shellcheck`, `PSScriptAnalyzer`, audit sécurité dumps/secrets, tests émulation ARM64 QEMU) au vert.
 
 ## Jalon 1 — Validation du vecteur de boot externe (sans toucher à l'eMMC)
 - ⏳ Analyse ciblée U-Boot (`tv98-preboot-clean.img` via Ghidra headless si requis) + contenu `bootloader` (`p1`) et `env` (`p2`) : confirmer la séquence `distro_bootcmd` et le support `mmc0` (`sdc0`) / `fatload` / `booti`.

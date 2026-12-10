@@ -95,6 +95,7 @@ jobs:
             exit 1
           }
           Write-Host "OK: Le serial interdit est bien bloque avant tout appel ADB (exit=$exitCode)."
+          exit 0
 
   arm64-emulation-test:
     name: Tests en émulation ARM64 (QEMU)
