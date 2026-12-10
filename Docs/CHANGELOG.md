@@ -1,6 +1,14 @@
 # Changelog — reboot_my_tv
 
-## [Unreleased] — 2026-12-10 (Jalon 1A — Reverse Engineering Ghidra 12.2)
+## [Unreleased] — 2026-12-10 (Étape 1 — Stage-2 USB→SD→eMMC validé en CI QEMU)
+
+### Ajouté
+- Programme de démarrage Stage-2 (`stage2/trampoline/`, `stage2/initramfs/init`, `stage2/kernel/tv98_stage2.fragment`, `stage2/pack_stage2.py`) compilé et validé au vert sur GitHub Actions (`run #48478083254`, `stage2.bin` ~8,9 Mio ≤ 15,5 Mio, 3/3 tests QEMU `1. USB → 2. SD → 3. eMMC`).
+- Device Tree mainline Linux 6.12 LTS adapté TV98 (`linux/dts/sun50i-h616-tv98.dts` : AXP313a/AXP1530, USB PH8 VBUS, SD PI16, eMMC, LEDs PH6/PH7, HDMI `simple-framebuffer` `0xBBF26AC0`).
+- Outils locaux sécurisés : `tools/build_env_img.py` (CRC32 128 Kio vérifié), `tools/download_stage2_artifacts.ps1`, `tools/flash_usb_linux.ps1`.
+- Workflow CI de création de l'image clé USB Debian 12 ARM64 (`.github/workflows/build-linux-usb.yml`, XFCE TV + mode 24h/24 + import auto clé SSH + extension auto de la clé USB).
+
+## [Étape 1A] — 2026-12-10 (Analyse Ghidra 12.2)
 
 ### Ajouté
 - Rapport technique complet [`Docs/GHIDRA_UBOOT_ANALYSIS.md`](GHIDRA_UBOOT_ANALYSIS.md) :

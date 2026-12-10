@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       KERNEL_VER: "6.12.11"
-      IMG_SIZE_MB: "2600"
+      IMG_SIZE_MB: "2800"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,43 +27,32 @@ jobs:
         with:
           platforms: arm64
 
-      - name: Installer outils build ARM64 et debootstrap
+      - name: Installer outils build DTB, debootstrap et image disque
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-            build-essential bc bison flex libelf-dev libssl-dev \
+            gcc-aarch64-linux-gnu build-essential bc bison flex \
             device-tree-compiler debootstrap \
-            parted dosfstools e2fsprogs xz-utils curl kmod
+            parted dosfstools e2fsprogs xz-utils curl
 
-      - name: Cache sources Linux ${{ env.KERNEL_VER }}
-        uses: actions/cache@v4
-        with:
-          path: /tmp/src_cache
-          key: tv98-linux-src-${{ env.KERNEL_VER }}
-          save-always: true
-
-      - name: Telecharger et compiler noyau complet H616 + modules + DTB
+      - name: Compiler uniquement sun50i-h616-tv98.dtb (Linux ${{ env.KERNEL_VER }}, ~25s)
         run: |
-          mkdir -p /tmp/src_cache /tmp/kbuild /tmp/kmod
-          if [ ! -f "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" ]; then
-            curl -L --fail --retry 3 -o "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" \
-              "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
-          fi
-          tar -xf "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" -C /tmp/kbuild
-          KDIR="/tmp/kbuild/linux-${KERNEL_VER}"
+          mkdir -p /tmp/dtb_build
+          curl -L --fail --retry 3 -o /tmp/linux-dts.tar.xz \
+            "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
+          tar -xf /tmp/linux-dts.tar.xz -C /tmp/dtb_build \
+            "linux-${KERNEL_VER}/arch/arm64/boot/dts/allwinner" \
+            "linux-${KERNEL_VER}/include/dt-bindings"
+          KDIR="/tmp/dtb_build/linux-${KERNEL_VER}"
           cp linux/dts/sun50i-h616-tv98.dts "$KDIR/arch/arm64/boot/dts/allwinner/"
-          grep -q 'sun50i-h616-tv98.dtb' "$KDIR/arch/arm64/boot/dts/allwinner/Makefile" || \
-            echo 'dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-tv98.dtb' >> "$KDIR/arch/arm64/boot/dts/allwinner/Makefile"
-          cd "$KDIR"
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
-          ./scripts/kconfig/merge_config.sh -m .config "$GITHUB_WORKSPACE/linux/kernel/tv98_full.fragment"
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image allwinner/sun50i-h616-tv98.dtb modules
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH=/tmp/kmod modules_install
-          ls -lh arch/arm64/boot/Image arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb
+          cpp -nostdinc -I "$KDIR/include" -I "$KDIR/arch/arm64/boot/dts/allwinner" \
+            -undef -x assembler-with-cpp \
+            "$KDIR/arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dts" \
+            /tmp/sun50i-h616-tv98.dts.preprocessed
+          dtc -I dts -O dtb -o /tmp/sun50i-h616-tv98.dtb /tmp/sun50i-h616-tv98.dts.preprocessed
+          ls -lh /tmp/sun50i-h616-tv98.dtb
 
-      - name: Construire rootfs Debian 12 Bookworm ARM64 (XFCE leger TV + Mode 24/24)
+      - name: Construire rootfs Debian 12 Bookworm ARM64 (kernel 6.12 backports + XFCE TV + Mode 24/24)
         run: |
           set -euo pipefail
           ROOTFS="/tmp/tv98_rootfs"
@@ -71,10 +60,10 @@ jobs:
           sudo debootstrap --arch=arm64 --foreign bookworm "$ROOTFS" http://deb.debian.org/debian
           sudo chroot "$ROOTFS" /debootstrap/debootstrap --second-stage
 
-          # Configurer APT (main + non-free-firmware) et installer interface TV legere + outils 24/24
           sudo tee "$ROOTFS/etc/apt/sources.list" >/dev/null <<'EOF'
           deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
           deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
+          deb http://deb.debian.org/debian bookworm-backports main contrib non-free non-free-firmware
           deb http://security.debian.org/debian-security bookworm-security main contrib non-free non-free-firmware
           EOF
 
@@ -84,6 +73,12 @@ jobs:
 
           sudo chroot "$ROOTFS" env DEBIAN_FRONTEND=noninteractive bash -euo pipefail -c '
             apt-get update -qq
+
+            # Noyau Linux 6.12 officiel Debian (backports) avec tous les pilotes USB/Wi-Fi/Ethernet/H616
+            apt-get install -y -qq --no-install-recommends -t bookworm-backports \
+              linux-image-arm64 initramfs-tools
+
+            # Base systeme + reseau + mode 24/24 + interface TV legere XFCE
             apt-get install -y -qq --no-install-recommends \
               systemd systemd-sysv udev dbus sudo locales tzdata ca-certificates \
               openssh-server network-manager avahi-daemon iputils-ping curl git htop nano \
@@ -92,6 +87,23 @@ jobs:
               lightdm lightdm-gtk-greeter xfce4-session xfwm4 xfdesktop4 xfce4-panel \
               xfce4-terminal xfce4-settings thunar mousepad xinit fonts-dejavu-core \
               adwaita-icon-theme-full policykit-1
+
+            # S assurer que les pilotes USB/MMC/H616 sont dans l initramfs Debian
+            cat <<MODS >> /etc/initramfs-tools/modules
+            ehci_hcd
+            ehci_platform
+            ohci_hcd
+            ohci_platform
+            phy_sun4i_usb
+            usb_storage
+            uas
+            sd_mod
+            sunxi_mmc
+            axp20x_i2c
+            axp20x_regulator
+            simpledrm
+            MODS
+            update-initramfs -u -k all
 
             echo "tv98" > /etc/hostname
             printf "127.0.0.1 localhost\n127.0.1.1 tv98\n" > /etc/hosts
@@ -123,7 +135,6 @@ jobs:
             PRIORITY=100
             ZRAM
 
-            # Demarrage par defaut en mode graphique (basculable en 1 geste via toggle-gui.sh)
             systemctl set-default graphical.target
             systemctl enable ssh NetworkManager avahi-daemon zramswap
 
@@ -131,8 +142,7 @@ jobs:
             rm -rf /var/lib/apt/lists/*
           '
 
-          # Installer modules noyau + scripts/configs du depot
-          sudo cp -a /tmp/kmod/lib/modules "$ROOTFS/lib/"
+          # Installer scripts et configurations durcies 24/24
           sudo install -m 755 linux/scripts/toggle-gui.sh "$ROOTFS/usr/local/sbin/toggle-gui.sh"
           sudo install -m 755 linux/scripts/network-autoreconnect.sh "$ROOTFS/usr/local/sbin/network-autoreconnect.sh"
           sudo install -m 755 linux/scripts/tv98-firstboot.sh "$ROOTFS/usr/local/sbin/tv98-firstboot.sh"
@@ -152,7 +162,6 @@ jobs:
             systemctl enable network-autoreconnect.timer tv98-firstboot.service
           '
 
-          # fstab par LABEL (fonctionne aussi bien sur cle USB que sur carte SD !)
           sudo tee "$ROOTFS/etc/fstab" >/dev/null <<'EOF'
           LABEL=TV98ROOT  /      ext4  defaults,noatime,errors=remount-ro  0  1
           LABEL=TV98BOOT  /boot  vfat  defaults,noatime,umask=0022         0  2
@@ -163,7 +172,7 @@ jobs:
       - name: Creer l'image disque USB bootable (FAT32 TV98BOOT + ext4 TV98ROOT)
         run: |
           set -euo pipefail
-          KDIR="/tmp/kbuild/linux-${KERNEL_VER}"
+          ROOTFS="/tmp/tv98_rootfs"
           IMG="/tmp/tv98-debian-arm64-usb.img"
           truncate -s "${IMG_SIZE_MB}M" "$IMG"
           parted -s "$IMG" mklabel msdos
@@ -181,22 +190,30 @@ jobs:
           sudo mount "${LOOP}p1" /tmp/mnt_boot
           sudo mount "${LOOP}p2" /tmp/mnt_root
 
-          # Partition boot (montee en /boot sous Debian) : noyau, DTB et extlinux.conf lu par Stage-2
+          # Extraire noyau + initrd Debian depuis $ROOTFS/boot vers la partition FAT32 TV98BOOT
+          VMLINUZ="$(ls -1 "$ROOTFS"/boot/vmlinuz-* | sort -V | tail -n1)"
+          INITRD="$(ls -1 "$ROOTFS"/boot/initrd.img-* | sort -V | tail -n1)"
+          echo "Noyau Debian : $VMLINUZ"
+          echo "Initrd Debian: $INITRD"
+
           sudo mkdir -p /tmp/mnt_boot/extlinux
-          sudo cp "$KDIR/arch/arm64/boot/Image" /tmp/mnt_boot/Image
-          sudo cp "$KDIR/arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb" /tmp/mnt_boot/sun50i-h616-tv98.dtb
+          sudo cp "$VMLINUZ" /tmp/mnt_boot/Image
+          sudo cp "$INITRD" /tmp/mnt_boot/initrd.img
+          sudo cp /tmp/sun50i-h616-tv98.dtb /tmp/mnt_boot/sun50i-h616-tv98.dtb
           sudo tee /tmp/mnt_boot/extlinux/extlinux.conf >/dev/null <<'EOF'
           TIMEOUT 10
           DEFAULT tv98-debian
 
           LABEL tv98-debian
             LINUX /Image
+            INITRD /initrd.img
             FDT /sun50i-h616-tv98.dtb
             APPEND console=ttyS0,115200 console=tty0 root=LABEL=TV98ROOT rootwait rw quiet
           EOF
 
-          # Partition root : copier le rootfs Debian ARM64
-          sudo cp -a /tmp/tv98_rootfs/. /tmp/mnt_root/
+          # Copier le rootfs Debian (sans dupliquer /boot qui sera monte sur TV98BOOT)
+          sudo rm -rf "$ROOTFS"/boot/*
+          sudo cp -a "$ROOTFS"/. /tmp/mnt_root/
           sync
           sudo umount /tmp/mnt_boot /tmp/mnt_root
           sudo losetup -d "$LOOP"

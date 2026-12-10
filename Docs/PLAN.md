@@ -9,19 +9,19 @@
 - ✅ Installation autonome Ghidra 12.2 + JDK 25 portable (`D:\CODAGE\tools\ghidra` + `D:\CODAGE\tools\jdk-25`) et validation `analyzeHeadless`.
 - ✅ Initialisation Git + GitHub Actions CI (`shellcheck`, `PSScriptAnalyzer`, audit sécurité dumps/secrets, tests émulation ARM64 QEMU) au vert.
 
-## Jalon 1 — Bootloader Stage-2 multi-média (`1. USB → 2. SD → 3. eMMC`, sans toucher à TOC0/TOC1/Android)
-- ✅ Reverse engineering Ghidra 12.2 complet ([GHIDRA_UBOOT_ANALYSIS.md](GHIDRA_UBOOT_ANALYSIS.md)) :
+## Étape 1 — Démarrage `1. USB → 2. SD → 3. eMMC` (sans toucher à TOC0/TOC1/Android)
+- ✅ Analyse Ghidra 12.2 complète ([GHIDRA_UBOOT_ANALYSIS.md](GHIDRA_UBOOT_ANALYSIS.md)) :
   - Découverte `sunxi_secure=secure` (`TOC0.GLH` + `TOC1`) avec `sunxi_rotpk=0`.
   - Preuve exhaustive des 69 commandes U-Boot (`usb`/`booti`/`ext4load` absents ; `go`, `sunxi_flash`, `mmc`, `fatload` présents sans vérification AVB).
   - Extraction de l'ABI SMC BL31 exacte (`0x8000FF04` à `0x4A000B58`, bascule ARM32 → AArch64) et du format `env` (`CRC32` sur 128 Kio, `boot_recovery` one-shot anti-brick via `0x4A001E04(0)`).
-- 🔄 **Jalon 1B — Construction en CI GitHub Actions (sans écriture eMMC)** :
-  - Trampoline ARM32 position-indépendant (détection présence USB/SD + bascule SMC `0x8000FF04`).
-  - Mini-LinuxBoot AArch64 H616 (`Image` mainline + DTB TV98 + initramfs `kexec` appliquant `1. USB → 2. SD → 3. eMMC`), taille ≤ 14 Mio pour tenir dans `empty` (`mmcblk0p14`).
-  - Script de préparation clé USB Linux ARM64 (partition boot + rootfs Debian/Armbian).
-  - Tests automatisés en émulation QEMU `aarch64` dans GitHub Actions.
-- ⏳ **Jalon 1C — Test réel anti-brick (confirmation utilisateur requise avant écriture `empty` + `env`)** :
-  - Phase 1 : écriture dans `empty` (`p14`) + `boot_recovery` uniquement (`adb reboot recovery`, one-shot réversible par simple reboot secteur).
-  - Phase 2 : promotion dans `bootcmd` une fois le boot clé USB validé.
+- ✅ **Build Stage-2 validé au vert sur GitHub Actions (`run #48478083254`)** :
+  - Trampoline ARM32 (`stage2/trampoline/`) + Mini-LinuxBoot AArch64 Linux 6.12.11 + DTB TV98 (`sun50i-h616-tv98.dtb`) + initramfs BusyBox/`kexec` → `stage2.bin` (~8,9 Mio ≤ 15,5 Mio).
+  - 3 tests réels en émulation `qemu-system-aarch64` réussis : priorité 1 USB (`/dev/sda`) → priorité 2 SD (`/dev/mmcblk0`) → priorité 3 retour Android eMMC.
+  - Générateur vérifié `env` U-Boot (`tools/build_env_img.py`) + image Phase 1 one-shot prête.
+- 🔄 **Build image clé USB Debian 12 ARM64** (`.github/workflows/build-linux-usb.yml`, XFCE TV + mode 24h/24 + import auto clé SSH) en cours sur GitHub Actions.
+- ⏳ **Étape 2 — Premier essai sans risque sur la box (confirmation requise avant écriture `empty` + `env`)** :
+  - Phase 1 : écriture dans `empty` (`p14`) + `boot_recovery` uniquement (`adb reboot recovery`, un seul essai réversible par simple redémarrage secteur).
+  - Phase 2 : activation dans `bootcmd` une fois le démarrage Linux sur ta clé USB validé en réel.
 
 ## Jalon 2 — Adaptation matérielle Linux (Kernel + DTB TV98 H616)
 - ⏳ Comparaison `tv98-running.dtb` vs DTB mainline Allwinner H616 (`sun50i-h616-*`).
