@@ -27,20 +27,26 @@ jobs:
         with:
           platforms: arm64
 
-      - name: Installer outils build DTB, debootstrap et image disque
+      - name: Installer outils build DTB, debootstrap, image et validation (H16)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            gcc-aarch64-linux-gnu build-essential bc bison flex \
-            device-tree-compiler debootstrap \
-            parted dosfstools e2fsprogs xz-utils curl
+            cpp device-tree-compiler debootstrap \
+            parted dosfstools e2fsprogs xz-utils curl udev initramfs-tools
 
-      - name: Compiler uniquement sun50i-h616-tv98.dtb (Linux ${{ env.KERNEL_VER }}, ~25s)
+      - name: Compiler uniquement sun50i-h616-tv98.dtb avec verification SHA-256 tarball (H16)
         run: |
+          set -euo pipefail
           mkdir -p /tmp/dtb_build
-          curl -L --fail --retry 3 -o /tmp/linux-dts.tar.xz \
+          curl -L --fail --retry 3 -o /tmp/sha256sums.asc \
+            "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc"
+          curl -L --fail --retry 3 -o "/tmp/linux-${KERNEL_VER}.tar.xz" \
             "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
-          tar -xf /tmp/linux-dts.tar.xz -C /tmp/dtb_build \
+          EXPECTED_SHA="$(awk -v f="linux-${KERNEL_VER}.tar.xz" '$2==f {print $1; exit}' /tmp/sha256sums.asc)"
+          test -n "$EXPECTED_SHA"
+          echo "$EXPECTED_SHA  /tmp/linux-${KERNEL_VER}.tar.xz" | sha256sum -c -
+
+          tar -xf "/tmp/linux-${KERNEL_VER}.tar.xz" -C /tmp/dtb_build \
             "linux-${KERNEL_VER}/arch/arm64/boot/dts/allwinner" \
             "linux-${KERNEL_VER}/include/dt-bindings"
           KDIR="/tmp/dtb_build/linux-${KERNEL_VER}"
@@ -52,7 +58,7 @@ jobs:
           dtc -I dts -O dtb -o /tmp/sun50i-h616-tv98.dtb /tmp/sun50i-h616-tv98.dts.preprocessed
           ls -lh /tmp/sun50i-h616-tv98.dtb
 
-      - name: Construire rootfs Debian 12 Bookworm ARM64 (kernel 6.12 + XFCE TV + Mode 24/24)
+      - name: Construire rootfs Debian 12 Bookworm ARM64 (V1 console + XFCE activable + 24/24)
         run: |
           set -euo pipefail
           ROOTFS="/tmp/tv98_rootfs"
@@ -69,25 +75,31 @@ jobs:
 
           sudo install -m 755 linux/scripts/chroot-configure.sh "$ROOTFS/tmp/chroot-configure.sh"
 
+          cleanup_chroot() {
+            sudo umount "$ROOTFS/sys" 2>/dev/null || sudo umount -lf "$ROOTFS/sys" 2>/dev/null || true
+            sudo umount "$ROOTFS/proc" 2>/dev/null || sudo umount -lf "$ROOTFS/proc" 2>/dev/null || true
+            sudo umount "$ROOTFS/dev" 2>/dev/null || sudo umount -lf "$ROOTFS/dev" 2>/dev/null || true
+          }
+          trap cleanup_chroot EXIT
+
           sudo mount --bind /dev "$ROOTFS/dev"
           sudo mount --bind /proc "$ROOTFS/proc"
           sudo mount --bind /sys "$ROOTFS/sys"
-          trap 'sudo umount "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev" 2>/dev/null || true' EXIT
 
           sudo chroot "$ROOTFS" /tmp/chroot-configure.sh
           sudo rm -f "$ROOTFS/tmp/chroot-configure.sh"
 
-          # Installer scripts et configurations durcies 24/24
-          sudo install -m 755 linux/scripts/toggle-gui.sh "$ROOTFS/usr/local/sbin/toggle-gui.sh"
-          sudo install -m 755 linux/scripts/network-autoreconnect.sh "$ROOTFS/usr/local/sbin/network-autoreconnect.sh"
-          sudo install -m 755 linux/scripts/tv98-firstboot.sh "$ROOTFS/usr/local/sbin/tv98-firstboot.sh"
-          sudo install -D -m 644 linux/config/sshd_config.d/99-hardened.conf "$ROOTFS/etc/ssh/sshd_config.d/99-hardened.conf"
-          sudo install -D -m 644 linux/config/journald.conf.d/99-persistent.conf "$ROOTFS/etc/systemd/journald.conf.d/99-persistent.conf"
-          sudo install -D -m 644 linux/config/system.conf.d/99-watchdog.conf "$ROOTFS/etc/systemd/system.conf.d/99-watchdog.conf"
-          sudo install -D -m 644 linux/config/systemd/network-autoreconnect.service "$ROOTFS/etc/systemd/system/network-autoreconnect.service"
-          sudo install -D -m 644 linux/config/systemd/network-autoreconnect.timer "$ROOTFS/etc/systemd/system/network-autoreconnect.timer"
-          sudo install -D -m 644 linux/config/systemd/tv98-worker@.service "$ROOTFS/etc/systemd/system/tv98-worker@.service"
-          sudo install -D -m 644 linux/config/systemd/tv98-firstboot.service "$ROOTFS/etc/systemd/system/tv98-firstboot.service"
+          # Installer scripts et configurations durcies 24/24 (root:root, 755/644)
+          sudo install -o root -g root -m 755 linux/scripts/toggle-gui.sh "$ROOTFS/usr/local/sbin/toggle-gui.sh"
+          sudo install -o root -g root -m 755 linux/scripts/network-autoreconnect.sh "$ROOTFS/usr/local/sbin/network-autoreconnect.sh"
+          sudo install -o root -g root -m 755 linux/scripts/tv98-firstboot.sh "$ROOTFS/usr/local/sbin/tv98-firstboot.sh"
+          sudo install -D -o root -g root -m 644 linux/config/sshd_config.d/99-hardened.conf "$ROOTFS/etc/ssh/sshd_config.d/99-hardened.conf"
+          sudo install -D -o root -g root -m 644 linux/config/journald.conf.d/99-persistent.conf "$ROOTFS/etc/systemd/journald.conf.d/99-persistent.conf"
+          sudo install -D -o root -g root -m 644 linux/config/system.conf.d/99-watchdog.conf "$ROOTFS/etc/systemd/system.conf.d/99-watchdog.conf"
+          sudo install -D -o root -g root -m 644 linux/config/systemd/network-autoreconnect.service "$ROOTFS/etc/systemd/system/network-autoreconnect.service"
+          sudo install -D -o root -g root -m 644 linux/config/systemd/network-autoreconnect.timer "$ROOTFS/etc/systemd/system/network-autoreconnect.timer"
+          sudo install -D -o root -g root -m 644 linux/config/systemd/tv98-worker@.service "$ROOTFS/etc/systemd/system/tv98-worker@.service"
+          sudo install -D -o root -g root -m 644 linux/config/systemd/tv98-firstboot.service "$ROOTFS/etc/systemd/system/tv98-firstboot.service"
           sudo install -d -m 755 "$ROOTFS/home/tvbox/Desktop"
           sudo install -m 755 linux/config/desktop/toggle-gui.desktop "$ROOTFS/home/tvbox/Desktop/toggle-gui.desktop"
           sudo touch "$ROOTFS/etc/tv98-rootfs"
@@ -102,10 +114,12 @@ jobs:
           LABEL=TV98BOOT  /boot  vfat  defaults,noatime,umask=0022         0  2
           EOF
 
-          sudo umount "$ROOTFS/sys" "$ROOTFS/proc" "$ROOTFS/dev"
+          cleanup_chroot
           trap - EXIT
+          echo "Taille reelle rootfs (H18) :"
+          sudo du -sm "$ROOTFS"
 
-      - name: Creer l'image disque USB bootable (FAT32 TV98BOOT + ext4 TV98ROOT)
+      - name: Creer l'image disque USB bootable (FAT32 TV98BOOT + ext4 TV98ROOT, H7 + H17)
         run: |
           set -euo pipefail
           ROOTFS="/tmp/tv98_rootfs"
@@ -117,7 +131,16 @@ jobs:
           parted -s "$IMG" mkpart primary ext4 260MiB 100%
 
           LOOP="$(sudo losetup --find --show --partscan "$IMG")"
-          trap 'sudo umount /tmp/mnt_boot /tmp/mnt_root 2>/dev/null || true; sudo losetup -d "$LOOP" 2>/dev/null || true' EXIT
+          cleanup_loop() {
+            sudo umount /tmp/mnt_boot 2>/dev/null || sudo umount -lf /tmp/mnt_boot 2>/dev/null || true
+            sudo umount /tmp/mnt_root 2>/dev/null || sudo umount -lf /tmp/mnt_root 2>/dev/null || true
+            sudo losetup -d "$LOOP" 2>/dev/null || true
+          }
+          trap cleanup_loop EXIT
+
+          sudo partprobe "$LOOP" || true
+          sudo udevadm settle || true
+          test -b "${LOOP}p1" && test -b "${LOOP}p2"
 
           sudo mkfs.vfat -F 32 -n TV98BOOT "${LOOP}p1"
           sudo mkfs.ext4 -F -L TV98ROOT "${LOOP}p2"
@@ -128,12 +151,16 @@ jobs:
 
           VMLINUZ="$(ls -1 "$ROOTFS"/boot/vmlinuz-* | sort -V | tail -n1)"
           INITRD="$(ls -1 "$ROOTFS"/boot/initrd.img-* | sort -V | tail -n1)"
-          echo "Noyau Debian : $VMLINUZ"
-          echo "Initrd Debian: $INITRD"
+          KCONFIG="$(ls -1 "$ROOTFS"/boot/config-* | sort -V | tail -n1)"
+          echo "Noyau Debian  : $VMLINUZ"
+          echo "Initrd Debian : $INITRD"
+          echo "Config Debian : $KCONFIG"
 
+          # Garder config-* sur TV98BOOT pour audit/debug H4
           sudo mkdir -p /tmp/mnt_boot/extlinux
           sudo cp "$VMLINUZ" /tmp/mnt_boot/Image
           sudo cp "$INITRD" /tmp/mnt_boot/initrd.img
+          sudo cp "$KCONFIG" /tmp/mnt_boot/kernel.config
           sudo cp /tmp/sun50i-h616-tv98.dtb /tmp/mnt_boot/sun50i-h616-tv98.dtb
           sudo tee /tmp/mnt_boot/extlinux/extlinux.conf >/dev/null <<'EOF'
           TIMEOUT 10
@@ -143,23 +170,140 @@ jobs:
             LINUX /Image
             INITRD /initrd.img
             FDT /sun50i-h616-tv98.dtb
-            APPEND console=ttyS0,115200 console=tty0 root=LABEL=TV98ROOT rootwait rw quiet
+            APPEND console=ttyS0,115200 console=tty0 root=LABEL=TV98ROOT ro rootwait rootdelay=5
           EOF
 
           sudo rm -rf "$ROOTFS"/boot/*
           sudo cp -a "$ROOTFS"/. /tmp/mnt_root/
           sync
-          sudo umount /tmp/mnt_boot /tmp/mnt_root
-          sudo losetup -d "$LOOP"
+          cleanup_loop
           trap - EXIT
 
+      - name: Validate (etape bloquante avant publication — H4 + Etape 4 audit)
+        run: |
+          set -euo pipefail
+          IMG="/tmp/tv98-debian-arm64-usb.img"
+          LOOP="$(sudo losetup --find --show --partscan "$IMG")"
+          cleanup_val() {
+            sudo umount /tmp/val_boot 2>/dev/null || sudo umount -lf /tmp/val_boot 2>/dev/null || true
+            sudo umount /tmp/val_root 2>/dev/null || sudo umount -lf /tmp/val_root 2>/dev/null || true
+            sudo losetup -d "$LOOP" 2>/dev/null || true
+          }
+          trap cleanup_val EXIT
+
+          sudo partprobe "$LOOP" || true
+          sudo udevadm settle || true
+
+          echo "=== 1. Table de partitions & labels (blkid) ==="
+          sudo parted -s "$LOOP" print
+          sudo parted -s "$LOOP" print | grep -E '^\s*1\b.*fat32.*boot'
+          sudo parted -s "$LOOP" print | grep -E '^\s*2\b.*ext4'
+          BOOT_LABEL="$(sudo blkid -o value -s LABEL "${LOOP}p1")"
+          ROOT_LABEL="$(sudo blkid -o value -s LABEL "${LOOP}p2")"
+          echo "Labels detectes : p1=$BOOT_LABEL | p2=$ROOT_LABEL"
+          test "$BOOT_LABEL" = "TV98BOOT"
+          test "$ROOT_LABEL" = "TV98ROOT"
+
+          echo "=== 2. Integrite systemes de fichiers (fsck.vfat -n & e2fsck -fn) ==="
+          sudo fsck.vfat -n "${LOOP}p1"
+          sudo e2fsck -fn "${LOOP}p2"
+
+          sudo mkdir -p /tmp/val_boot /tmp/val_root
+          sudo mount -o ro "${LOOP}p1" /tmp/val_boot
+          sudo mount -o ro "${LOOP}p2" /tmp/val_root
+
+          echo "=== 3. Fichiers boot FAT + extlinux.conf ==="
+          for f in Image initrd.img sun50i-h616-tv98.dtb extlinux/extlinux.conf kernel.config; do
+            test -s "/tmp/val_boot/$f" || { echo "::error::Fichier boot manquant ou vide: $f"; exit 1; }
+          done
+          ls -lh /tmp/val_boot/Image /tmp/val_boot/initrd.img /tmp/val_boot/sun50i-h616-tv98.dtb
+          cat /tmp/val_boot/extlinux/extlinux.conf
+          for key in LINUX INITRD FDT; do
+            ref="$(awk -v k="$key" '$1==k {print $2; exit}' /tmp/val_boot/extlinux/extlinux.conf)"
+            test -s "/tmp/val_boot/${ref#/}" || { echo "::error::Chemin $key=$ref introuvable sur TV98BOOT"; exit 1; }
+          done
+          grep -q ' root=LABEL=TV98ROOT ro rootwait rootdelay=5' /tmp/val_boot/extlinux/extlinux.conf
+          ! grep -q ' quiet' /tmp/val_boot/extlinux/extlinux.conf
+
+          echo "=== 4. Audit noyau Debian (H4) & lsinitramfs ==="
+          echo "--- Options H616 dans kernel.config ---"
+          grep -E '^(CONFIG_ARCH_SUNXI|CONFIG_USB_EHCI_HCD|CONFIG_USB_OHCI_HCD|CONFIG_USB_STORAGE|CONFIG_PHY_SUN4I_USB|CONFIG_MMC_SUNXI|CONFIG_MFD_AXP20X_I2C|CONFIG_REGULATOR_AXP20X|CONFIG_DWMAC_SUN8I|CONFIG_DRM_SIMPLEDRM|CONFIG_DRM_SUN4I|CONFIG_DRM_PANFROST)=' /tmp/val_boot/kernel.config || true
+
+          lsinitramfs /tmp/val_boot/initrd.img > /tmp/initrd_list.txt
+          echo "Entrees dans initrd.img : $(wc -l < /tmp/initrd_list.txt)"
+          # Chaque pilote critique doit etre soit built-in (=y dans kernel.config), soit present dans initrd.img
+          check_driver() {
+            local cfg="$1" modpat="$2"
+            if grep -q "^${cfg}=y$" /tmp/val_boot/kernel.config; then
+              echo "  OK (built-in) : $cfg=y"
+            elif grep -Eq "$modpat" /tmp/initrd_list.txt; then
+              echo "  OK (initramfs): $cfg ($modpat)"
+            else
+              echo "::error::Pilote critique absent du noyau ET de l'initramfs : $cfg ($modpat)"
+              exit 1
+            fi
+          }
+          check_driver CONFIG_USB_STORAGE 'usb-storage\.ko'
+          check_driver CONFIG_BLK_DEV_SD 'sd_mod\.ko'
+          check_driver CONFIG_PHY_SUN4I_USB 'phy-sun4i-usb\.ko'
+          check_driver CONFIG_MMC_SUNXI 'sunxi-mmc\.ko'
+          check_driver CONFIG_EXT4_FS 'ext4\.ko'
+
+          echo "=== 5. fstab, services multi-user.target et absence dependance GUI ==="
+          grep -q '^LABEL=TV98ROOT' /tmp/val_root/etc/fstab
+          grep -q '^LABEL=TV98BOOT' /tmp/val_root/etc/fstab
+          DEFAULT_TGT="$(readlink /tmp/val_root/etc/systemd/system/default.target)"
+          echo "default.target -> $DEFAULT_TGT"
+          echo "$DEFAULT_TGT" | grep -q 'multi-user\.target$'
+          for svc in ssh.service NetworkManager.service systemd-timesyncd.service avahi-daemon.service zramswap.service tv98-firstboot.service; do
+            find /tmp/val_root/etc/systemd/system -name "$svc" | grep -q . || { echo "::error::Service attendu non active: $svc"; exit 1; }
+          done
+          find /tmp/val_root/etc/systemd/system/timers.target.wants -name "network-autoreconnect.timer" | grep -q .
+          ! grep -iE 'lightdm|xfce|graphical\.target' \
+            /tmp/val_root/etc/systemd/system/tv98-*.service \
+            /tmp/val_root/etc/systemd/system/network-autoreconnect.*
+
+          echo "=== 6. Permissions scripts admin, sudoers (visudo -c) et securite (H10, H11, H13) ==="
+          for sc in toggle-gui.sh network-autoreconnect.sh tv98-firstboot.sh; do
+            p="/tmp/val_root/usr/local/sbin/$sc"
+            owner="$(stat -c '%u:%g' "$p")"
+            mode="$(stat -c '%a' "$p")"
+            echo "  $sc : owner=$owner mode=$mode"
+            test "$owner" = "0:0"
+            test "$mode" = "755" -o "$mode" = "750"
+          done
+          sudo chroot /tmp/val_root visudo -c
+          if sudo grep -rnE 'NOPASSWD:[[:space:]]*ALL' /tmp/val_root/etc/sudoers /tmp/val_root/etc/sudoers.d/; then
+            echo "::error::Regle NOPASSWD: ALL interdite detectee dans sudoers !"
+            exit 1
+          fi
+
+          if sudo find /tmp/val_root/etc/ssh -maxdepth 1 -name 'ssh_host_*' | grep -q .; then
+            echo "::error::Cles d'hote SSH presentes dans l'image (doivent etre generees au 1er boot) !"
+            exit 1
+          fi
+          test ! -s /tmp/val_root/etc/machine-id || { echo "::error::/etc/machine-id non vide dans l'image !"; exit 1; }
+          test ! -e /tmp/val_root/var/lib/dbus/machine-id
+          test ! -e /tmp/val_boot/ssh_authorized_keys
+          test ! -e /tmp/val_boot/tv98_passwd_hash
+
+          echo "=== 7. Espace utilise sur TV98ROOT (mesure H18) ==="
+          df -h /tmp/val_boot /tmp/val_root
+
+          cleanup_val
+          trap - EXIT
+          echo "OK: TOUS LES CONTROLES BLOQUANTS 'VALIDATE' ONT REUSSI !"
+
+      - name: Compresser et calculer SHA-256 de l'image finale
+        run: |
+          set -euo pipefail
           mkdir -p dist_usb
-          xz -T0 -6 -c "$IMG" > dist_usb/tv98-debian-arm64-usb.img.xz
+          xz -T0 -6 -c /tmp/tv98-debian-arm64-usb.img > dist_usb/tv98-debian-arm64-usb.img.xz
           (cd dist_usb && sha256sum tv98-debian-arm64-usb.img.xz > SHA256SUMS.txt)
           ls -lh dist_usb/
           cat dist_usb/SHA256SUMS.txt
 
-      - name: Publier l'image USB Debian ARM64
+      - name: Publier l'image USB Debian ARM64 validee
         uses: actions/upload-artifact@v4
         with:
           name: tv98-linux-usb-image
