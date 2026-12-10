@@ -74,6 +74,11 @@ while [ "$WAIT_SEC" -lt 4 ]; do
     WAIT_SEC=$((WAIT_SEC + 1))
 done
 
+log "Noyau Stage-2 : $(uname -r 2>/dev/null) | kexec: $(command -v kexec || echo ABSENT) | devmem: $(command -v devmem || echo ABSENT)"
+log "cmdline: $(cat /proc/cmdline 2>/dev/null)"
+log "blocs: $(ls /dev/sd* /dev/mmcblk* 2>/dev/null | tr '\n' ' ')"
+flush_log_to_usb "init-demarre"
+
 # Fonction : tente de demarrer Linux depuis une partition donnee ($1=dev, $2=label)
 try_boot_partition() {
     DEV="$1"

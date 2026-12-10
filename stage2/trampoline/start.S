@@ -39,6 +39,9 @@ _start:
  */
     .global jump_aarch64_via_bl31
 jump_aarch64_via_bl31:
+    /* Sauvegarde (cache encore actif -> sera nettoye par flush_dcache_all) pour pouvoir
+       RETOURNER a l'appelant si BL31 refuse le saut (r0 = code retour du SMC). */
+    push    {r4-r11, lr}
     cpsid   aif
 
     /* Sauvegarder kernel_addr et dtb_addr dans r6/r8 (jamais modifies par flush_dcache_all) */
@@ -80,9 +83,8 @@ jump_aarch64_via_bl31:
     mov     r3, #1              /* r3 = 1 (AArch64) */
     smc     #0
 
-    /* Ne devrait jamais revenir ici */
-1:  wfi
-    b       1b
+    /* Si BL31 rend la main : renvoyer r0 (code de retour du SMC) a trampoline_main pour log */
+    pop     {r4-r11, pc}
 
 /*
  * Routine ARMv7 clean+invalidate de tous les niveaux de D-Cache (CLIDR/CCSIDR).
