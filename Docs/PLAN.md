@@ -18,7 +18,10 @@
   - Trampoline ARM32 (`stage2/trampoline/`) + Mini-LinuxBoot AArch64 Linux 6.12.11 + DTB TV98 (`sun50i-h616-tv98.dtb`) + initramfs BusyBox/`kexec` → `stage2.bin` (~8,9 Mio ≤ 15,5 Mio).
   - 3 tests réels en émulation `qemu-system-aarch64` réussis : priorité 1 USB (`/dev/sda`) → priorité 2 SD (`/dev/mmcblk0`) → priorité 3 retour Android eMMC.
   - Générateur vérifié `env` U-Boot (`tools/build_env_img.py`) + image Phase 1 one-shot prête.
-- 🔄 **Build image clé USB Debian 12 ARM64** (`.github/workflows/build-linux-usb.yml`, XFCE TV + mode 24h/24 + import auto clé SSH) en cours sur GitHub Actions.
+- ✅ **Build image clé USB Debian 12 ARM64 validé au vert (`run #48490164792`)** :
+  - Tous les correctifs V1 de l'audit appliqués (H4, H7, H9–H14, H16–H17) + étape bloquante `Validate` passée (100 % vert : `config-*`, `lsinitramfs`, `fsck.vfat`, `e2fsck`, `blkid`, `visudo`, `multi-user.target`, zéro clé SSH / secret).
+  - Image téléchargée et vérifiée SHA-256 en local (`297 Mo` compressée, `TV98ROOT` 1,1 Go / 2,2 Go, extension auto sur 14,65 Go).
+  - 178 firmwares Wi-Fi SeekWave (`/vendor/etc/firmware/`) sauvegardés localement hors Git.
 - ⏳ **Étape 2 — Premier essai sans risque sur la box (confirmation requise avant écriture `empty` + `env`)** :
   - Phase 1 : écriture dans `empty` (`p14`) + `boot_recovery` uniquement (`adb reboot recovery`, un seul essai réversible par simple redémarrage secteur).
   - Phase 2 : activation dans `bootcmd` une fois le démarrage Linux sur ta clé USB validé en réel.

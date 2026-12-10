@@ -797,3 +797,16 @@ Voir le détail complet dans `Docs/GHIDRA_UBOOT_ANALYSIS.md`. Faits prouvés :
 - **Noyau Android 4.9.170** (`/proc/config.gz`) : `CONFIG_KEXEC` absent (`CONFIG_MODULES=y`, `CONFIG_USB_EHCI_HCD=y`, `CONFIG_USB_STORAGE=y` présents).
 - **Architecture retenue** : Stage-2 dans la partition inutilisée `empty` (`mmcblk0p14`, 15,5 Mio) = Trampoline ARM32 (sonde USB/SD ; retour propre à Android si rien de branché ; sinon SMC `0x8000FF04`) → Mini-LinuxBoot AArch64 (`kexec`, priorité `1. USB → 2. SD → 3. eMMC`). Aucune modification de `TOC0`/`TOC1`/Android.
 
+---
+
+## 16. Mise à jour Étape 1 terminée (2026-12-10) — Stage-2 & Image USB Debian 12 ARM64 validés en CI
+
+- **Stage-2 (`run #48478083254`, vert)** : `stage2.bin` = 9 337 995 o (8,91 Mio ≤ 15,5 Mio, SHA-256 `F4B4929CA0B38184...`), 3/3 tests `qemu-system-aarch64` réussis (`1. USB /dev/sda` → `2. SD /dev/mmcblk0` → `3. eMMC fallback Android`). `env_phase1_recovery.img` (CRC32 `0x454B4CE7`) généré localement (one-shot `boot_recovery`, `bootcmd`/`boot_normal` 100 % stock).
+- **Image clé USB Debian 12 ARM64 (`run #48490164792`, vert)** :
+  - Tous les correctifs V1 de l'audit appliqués (H4, H7, H9–H14, H16–H17) + étape bloquante `Validate` 100 % verte.
+  - Noyau `linux-image-6.12.95+deb12-arm64` figé (`apt-mark hold`), pilotes H616/USB/MMC confirmés dans `kernel.config` + `initrd.img` (1 743 entrées).
+  - Démarrage V1 en `multi-user.target` (XFCE/LightDM activable via `toggle-gui.sh`), `visudo -c` OK sans `NOPASSWD: ALL`, zéro `ssh_host_*`, `machine-id` vide (régénérés au 1er boot).
+  - Taille mesurée : `TV98BOOT` 72 Mio / 253 Mio, `TV98ROOT` 1,1 Go / 2,2 Go, archive `tv98-debian-arm64-usb.img.xz` = **297 Mo** (`SHA-256 = 84EB10987834849E2F461F6CB619969C21AE4991E96F3C59E50C2BA023A4543B`).
+- **Réseau réel de la box** : connectée en Wi-Fi (`wlan0`, SeekWave `skw`/`skw_sdio`), `eth0` DOWN ; 178 firmwares `/vendor/etc/firmware/` sauvegardés localement dans `backups/tv98_stock/vendor_firmware/` (hors Git).
+
+
