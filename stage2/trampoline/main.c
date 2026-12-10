@@ -21,9 +21,16 @@
 #define RTC_GPR5            (*(volatile uint32_t *)(0x07090114U))
 #define BYPASS_MAGIC        0x54563938U  /* "TV98" */
 
-/* Adresses RAM cibles (exactement celles d'U-Boot stock, sous BL31 @ 0x48000000) */
-#define KERNEL_LOAD_ADDR    0x40080000U
+/* Adresses RAM cibles (sous BL31 @ 0x48000000).
+ * Linux 6.12 AArch64 a text_offset=0 : alignement strict 2 Mio obligatoire (0x40200000). */
+#define KERNEL_LOAD_ADDR    0x40200000U
 #define DTB_LOAD_ADDR       0x44000000U
+
+/* Framebuffer HDMI U-Boot (disp_reserve=3686400,0xbbf26ac0, 1280x720 ARGB8888)
+ * pour barre de progression visuelle sans cable UART. */
+#define FB_BASE_ADDR        0xBBF26AC0U
+#define FB_WIDTH            1280U
+#define FB_BAR_HEIGHT       16U
 
 #define STAGE2_HEADER_OFF   0x1000U
 #define STAGE2_MAGIC_0      0x38395654U  /* "TV98" LE */
@@ -103,8 +110,24 @@ static void fast_memcpy(void *dst, const void *src, uint32_t len)
     }
 }
 
+static void fb_status_bar(uint32_t width_px, uint32_t argb)
+{
+    volatile uint32_t *fb = (volatile uint32_t *)(uintptr_t)FB_BASE_ADDR;
+    if (width_px > FB_WIDTH) {
+        width_px = FB_WIDTH;
+    }
+    for (uint32_t y = 0U; y < FB_BAR_HEIGHT; y++) {
+        volatile uint32_t *row = fb + (y * FB_WIDTH);
+        for (uint32_t x = 0U; x < width_px; x++) {
+            row[x] = argb;
+        }
+    }
+}
+
 int trampoline_main(uint32_t self_base)
 {
+    /* Barre bleue (25%) = trampoline ARM32 demarre */
+    fb_status_bar(320U, 0xFF007BFFU);
     uart_puts("\n[TV98-STAGE2] Demarrage trampoline ARM32 @ ");
     uart_puthex(self_base);
     uart_puts("\n");
@@ -112,6 +135,7 @@ int trampoline_main(uint32_t self_base)
     /* 1. Verifier bypass one-shot vers Android stock (RTC GPR5) */
     if (RTC_GPR5 == BYPASS_MAGIC) {
         RTC_GPR5 = 0U;
+        fb_status_bar(1280U, 0xFFAA00FFU);
         uart_puts("[TV98-STAGE2] Bypass Android detecte (GPR5) -> retour U-Boot stock\n");
         return 0;
     }
@@ -121,12 +145,14 @@ int trampoline_main(uint32_t self_base)
         (const struct stage2_header *)(uintptr_t)(self_base + STAGE2_HEADER_OFF);
 
     if (hdr->magic0 != STAGE2_MAGIC_0 || hdr->magic1 != STAGE2_MAGIC_1) {
+        fb_status_bar(1280U, 0xFFFF2222U);
         uart_puts("[TV98-STAGE2] ERREUR magic invalide -> retour Android stock\n");
         return 0;
     }
 
     if (hdr->kernel_size == 0U || hdr->kernel_size > MAX_KERNEL_SIZE ||
         hdr->dtb_size == 0U || hdr->dtb_size > MAX_DTB_SIZE) {
+        fb_status_bar(1280U, 0xFFFF2222U);
         uart_puts("[TV98-STAGE2] ERREUR tailles kernel/dtb invalides -> retour Android\n");
         return 0;
     }
@@ -134,6 +160,7 @@ int trampoline_main(uint32_t self_base)
     /* Verification CRC32 (kernel + dtb contigus a partir de kernel_off) */
     uint32_t payload_end = hdr->dtb_off + hdr->dtb_size;
     if (payload_end <= hdr->kernel_off) {
+        fb_status_bar(1280U, 0xFFFF2222U);
         uart_puts("[TV98-STAGE2] ERREUR layout payload -> retour Android\n");
         return 0;
     }
@@ -141,6 +168,7 @@ int trampoline_main(uint32_t self_base)
     const uint8_t *payload_ptr = (const uint8_t *)(uintptr_t)(self_base + hdr->kernel_off);
     uint32_t calc_crc = crc32_calc(payload_ptr, payload_len);
     if (calc_crc != hdr->payload_crc32) {
+        fb_status_bar(1280U, 0xFFFF2222U);
         uart_puts("[TV98-STAGE2] ERREUR CRC32 payload (calc=");
         uart_puthex(calc_crc);
         uart_puts(" attendu=");
@@ -149,10 +177,11 @@ int trampoline_main(uint32_t self_base)
         return 0;
     }
 
-    /* 3. Copier Image AArch64 -> 0x40080000 et DTB -> 0x44000000 */
+    /* Barre jaune (60%) = CRC32 valide, copie Image -> 0x40200000 et DTB -> 0x44000000 */
+    fb_status_bar(768U, 0xFFFFCC00U);
     uart_puts("[TV98-STAGE2] CRC32 OK. Copie Image (");
     uart_puthex(hdr->kernel_size);
-    uart_puts(") -> 0x40080000, DTB -> 0x44000000\n");
+    uart_puts(") -> 0x40200000, DTB -> 0x44000000\n");
 
     fast_memcpy((void *)(uintptr_t)KERNEL_LOAD_ADDR,
                 (const void *)(uintptr_t)(self_base + hdr->kernel_off),
@@ -162,6 +191,8 @@ int trampoline_main(uint32_t self_base)
                 (const void *)(uintptr_t)(self_base + hdr->dtb_off),
                 hdr->dtb_size);
 
+    /* Barre verte (100%) = copie terminee, appel BL31 SMC 0x8000FF04 -> AArch64 */
+    fb_status_bar(1280U, 0xFF00CC44U);
     uart_puts("[TV98-STAGE2] Bascule AArch64 via BL31 SMC 0x8000FF04...\n");
     jump_aarch64_via_bl31(KERNEL_LOAD_ADDR, DTB_LOAD_ADDR);
 

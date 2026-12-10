@@ -16,10 +16,41 @@ if [ -c /dev/console ]; then
 fi
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-mkdir -p /mnt/probe /mnt/root
+mkdir -p /mnt/probe /mnt/root /mnt/log /tmp
+
+LOG_BUF="/tmp/stage2.log"
+: > "$LOG_BUF"
 
 log() {
     printf '[TV98-BOOT] %s\n' "$*"
+    printf '[TV98-BOOT] %s\n' "$*" >> "$LOG_BUF" 2>/dev/null || true
+}
+
+flush_log_to_usb() {
+    [ "$QEMU_TEST" -eq 1 ] && return 0
+    REASON="${1:-checkpoint}"
+    for ldev in /dev/sd[a-z]1 /dev/sd[a-z][0-9]*; do
+        [ -b "$ldev" ] || continue
+        umount /mnt/log 2>/dev/null || true
+        if mount -t vfat -o rw,sync "$ldev" /mnt/log 2>/dev/null; then
+            {
+                echo "===== TV98 STAGE-2 BOOT LOG ($REASON) ====="
+                uname -a 2>/dev/null || true
+                echo "--- /proc/cmdline ---"
+                cat /proc/cmdline 2>/dev/null || true
+                echo "--- /dev block & video ---"
+                ls -la /dev/sd* /dev/mmcblk* /dev/fb* /dev/dri* 2>&1 || true
+                echo "--- Stage-2 init log ---"
+                cat "$LOG_BUF" 2>/dev/null || true
+                echo "--- dmesg ---"
+                dmesg 2>/dev/null || true
+                echo "===== END LOG ($REASON) ====="
+            } > /mnt/log/tv98-stage2-boot.log 2>/dev/null || true
+            sync
+            umount /mnt/log 2>/dev/null || true
+            break
+        fi
+    done
 }
 
 QEMU_TEST=0
@@ -98,14 +129,20 @@ try_boot_partition() {
                 INITRD_ARG=""
             fi
 
-            log "Chargement kexec : $KPATH ($SRC_LABEL)"
+            log "Chargement kexec : $KPATH ($SRC_LABEL) FDT=$FDT_ARG INITRD=$INITRD_ARG"
             # shellcheck disable=SC2086
-            if kexec -l "$KPATH" $FDT_ARG $INITRD_ARG "$KARGS"; then
+            if kexec -l "$KPATH" $FDT_ARG $INITRD_ARG "$KARGS" >> "$LOG_BUF" 2>&1; then
                 umount /mnt/probe 2>/dev/null || true
-                log "Execution kexec -> demarrage Linux ($SRC_LABEL)..."
-                kexec -e
+                log "kexec -l OK -> ecriture tv98-stage2-boot.log puis kexec -e ($SRC_LABEL)..."
+                flush_log_to_usb "pre-kexec-$SRC_LABEL"
+                kexec -e >> "$LOG_BUF" 2>&1
+                log "ERREUR: kexec -e a retourne !"
+                flush_log_to_usb "kexec-exec-failed"
             else
                 log "Echec kexec -l sur $KPATH, tentative switch_root si rootfs complet..."
+                umount /mnt/probe 2>/dev/null || true
+                flush_log_to_usb "kexec-load-failed"
+                mount -o ro "$DEV" /mnt/probe 2>/dev/null || true
             fi
         fi
     fi
@@ -184,6 +221,7 @@ if [ "$QEMU_TEST" -eq 1 ]; then
 fi
 
 log "Activation bypass one-shot (RTC GPR5 = 0x54563938) -> retour Android stock..."
+flush_log_to_usb "fallback-android"
 if command -v devmem >/dev/null 2>&1; then
     devmem 0x07090114 32 0x54563938 || true
 fi
