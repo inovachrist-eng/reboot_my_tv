@@ -120,8 +120,12 @@ function Test-BoxIdentity {
     Assert-SafeTarget -Candidate $Candidate
 
     $cmd = 'echo SERIAL=$(getprop ro.serialno); echo HW=$(getprop ro.hardware); echo PLAT=$(getprop ro.board.platform); echo MODEL=$(getprop ro.product.model); echo MFR=$(getprop ro.product.manufacturer); echo BOARD=$(getprop ro.product.board); echo DEVICE=$(getprop ro.product.device); echo COMPAT=$(tr ''\0'' '','' < /proc/device-tree/compatible 2>/dev/null)'
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     $out = & $script:AdbExe -s $Candidate shell $cmd 2>&1
-    if ($LASTEXITCODE -ne 0) {
+    $ec = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($ec -ne 0) {
         return $null
     }
 
@@ -200,7 +204,10 @@ function Find-BoxOnSubnet {
     }
 
     foreach ($cand in $openTargets) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         & $script:AdbExe connect $cand 2>&1 | Out-Null
+        $ErrorActionPreference = $prevEap
         $id = Test-BoxIdentity -Candidate $cand
         if ($id) {
             return [pscustomobject]@{ Target = $cand; Identity = $id }
@@ -232,7 +239,10 @@ function Resolve-VerifiedBox {
             foreach ($cand in ($candidates + ($connected | Where-Object { $candidates -notcontains $_ }))) {
                 Assert-SafeTarget -Candidate $cand
                 if ($connected -notcontains $cand) {
+                    $prevEap = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
                     & $script:AdbExe connect $cand 2>&1 | Out-Null
+                    $ErrorActionPreference = $prevEap
                 }
                 $id = Test-BoxIdentity -Candidate $cand
                 if ($id) {

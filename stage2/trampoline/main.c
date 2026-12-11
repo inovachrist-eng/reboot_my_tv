@@ -43,6 +43,13 @@
 #define MAX_KERNEL_SIZE     (15U * 1024U * 1024U)
 #define MAX_DTB_SIZE        (512U * 1024U)
 
+/* Zone RAM libre hors stage2 (0x50000000..0x50F80000) pour journal eMMC */
+#define LOG_SCRATCH_ADDR    0x51000000U
+#define LOG_SCRATCH_BYTES   8192U
+#define EMPTY_START_LBA     6792192U
+#define EMPTY_SIZE_SECTORS  31744U
+#define EMPTY_LOG_REL_LBA   24576U  /* +12 MiB dans partition 'empty' */
+
 struct stage2_header {
     uint32_t magic0;
     uint32_t magic1;
@@ -60,6 +67,8 @@ extern uint32_t jump_aarch64_via_bl31(uint32_t kernel_addr, uint32_t dtb_addr);
 
 static uint32_t cur_col;
 static uint32_t cur_row;
+static uint32_t log_len;
+static uint32_t g_uboot_lr;
 
 /* ------------------------------------------------------------------ UART */
 static void uart_putc(char c)
@@ -171,6 +180,11 @@ static void out_putc(char c)
     }
     uart_putc(c);
     txt_putc(c, cur_fg);
+    if (log_len < (LOG_SCRATCH_BYTES - 1U)) {
+        volatile char *lbuf = (volatile char *)(uintptr_t)LOG_SCRATCH_ADDR;
+        lbuf[log_len++] = c;
+        lbuf[log_len] = '\0';
+    }
 }
 
 static void out_puts(const char *s)
@@ -223,14 +237,75 @@ static void busy_wait_s(uint32_t seconds)
     }
 }
 
-/* Code d'erreur encode aussi dans la DUREE de l'attente (lisible sans ecran : delai Android = baseline + 20 s + 5 s x code) */
+static uint32_t rd32(uint32_t addr)
+{
+    return *(volatile uint32_t *)(uintptr_t)addr;
+}
+
+typedef void *(*uboot_blk_get_dev_t)(const char *ifname, int dev);
+typedef int (*uboot_part_get_info_t)(void *bdev, const char *name, uint32_t *info);
+typedef uint32_t (*uboot_blk_write_t)(void *bdev, uint32_t start, uint32_t blkcnt, const void *buf);
+
+static void flush_trampoline_log(void)
+{
+    uint32_t reloc_off = 0U;
+    uint32_t ok = 0U;
+    if ((g_uboot_lr & 1U) != 0U && (g_uboot_lr & ~1U) >= 0x4A00714AU) {
+        uint32_t cand = (g_uboot_lr & ~1U) - 0x4A00714AU;
+        if (rd32(0x4A007120U + cand) == 0xB5702A01U) {
+            reloc_off = cand;
+            ok = 1U;
+        }
+    }
+    if (!ok && rd32(0x4A007120U) == 0xB5702A01U) {
+        reloc_off = 0U;
+        ok = 1U;
+    }
+    if (!ok) {
+        return;
+    }
+
+    uboot_blk_get_dev_t blk_get_dev = (uboot_blk_get_dev_t)(uintptr_t)(0x4A016B35U + reloc_off);
+    uboot_part_get_info_t part_get = (uboot_part_get_info_t)(uintptr_t)(0x4A00440DU + reloc_off);
+    void *bdev = blk_get_dev("sunxi_flash", 0);
+    if (bdev == (void *)0) {
+        return;
+    }
+
+    uint32_t part_info[32];
+    for (uint32_t i = 0U; i < 32U; i++) {
+        part_info[i] = 0U;
+    }
+    if (part_get(bdev, "empty", part_info) < 0) {
+        return;
+    }
+    if (part_info[0] != EMPTY_START_LBA || part_info[1] != EMPTY_SIZE_SECTORS) {
+        return;
+    }
+
+    uintptr_t a = (uintptr_t)LOG_SCRATCH_ADDR;
+    uintptr_t end = a + LOG_SCRATCH_BYTES;
+    for (; a < end; a += 64U) {
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" : : "r"(a) : "memory");
+    }
+    __asm__ volatile("dsb sy" : : : "memory");
+
+    uboot_blk_write_t blk_write = *(uboot_blk_write_t *)(uintptr_t)((uintptr_t)bdev + 0x7CU);
+    if (blk_write != (uboot_blk_write_t)0) {
+        (void)blk_write(bdev, part_info[0] + EMPTY_LOG_REL_LBA, LOG_SCRATCH_BYTES / 512U,
+                        (const void *)(uintptr_t)LOG_SCRATCH_ADDR);
+    }
+}
+
+/* Code d'erreur encode aussi dans la DUREE de l'attente + ecrit dans eMMC 'empty' */
 static void fail_and_hold(uint32_t code, const char *msg)
 {
     fb_status_bar(1280U, 0xFFFF2222U);
     say_err(msg);
     say_hex("CODE ERREUR = ", code);
-    say_err(">>> Retour a Android dans quelques dizaines de secondes <<<\n");
-    busy_wait_s(20U + 5U * code);
+    say_err(">>> Retour a Android dans quelques secondes <<<\n");
+    flush_trampoline_log();
+    busy_wait_s(10U + 5U * code);
 }
 
 /* ------------------------------------------------------------------ Utils */
@@ -263,11 +338,6 @@ static void fast_memcpy(void *dst, const void *src, uint32_t len)
     }
 }
 
-static uint32_t rd32(uint32_t addr)
-{
-    return *(volatile uint32_t *)(uintptr_t)addr;
-}
-
 static uint32_t read_cpsr(void)
 {
     uint32_t v;
@@ -290,26 +360,38 @@ static uint32_t read_midr(void)
 }
 
 /* ------------------------------------------------------------------- Main */
-int trampoline_main(uint32_t self_base)
+int trampoline_main(uint32_t self_base, uint32_t uboot_lr)
 {
+    g_uboot_lr = uboot_lr;
+    log_len = 0U;
+    volatile uint32_t *lclear = (volatile uint32_t *)(uintptr_t)LOG_SCRATCH_ADDR;
+    for (uint32_t i = 0U; i < (LOG_SCRATCH_BYTES / 4U); i++) {
+        lclear[i] = 0U;
+    }
+
     /* Barre bleue = le lanceur ARM32 tourne */
     fb_status_bar(320U, 0xFF007BFFU);
     txt_clear();
-    say("=== TV98 STAGE-2 v3 (log visible) ===\n");
+    say("=== TV98 STAGE-2 v5 (log autonome eMMC) ===\n");
     say_hex("[01] base lanceur  = ", self_base);
     say_hex("[02] CPSR          = ", read_cpsr());
     say_hex("[03] SCTLR         = ", read_sctlr());
     say_hex("[04] MIDR          = ", read_midr());
     say_hex("[05] RTC GPR5      = ", RTC_GPR5);
+    say_hex("[05b] uboot_lr     = ", uboot_lr);
 
     /* 1. Bypass one-shot vers Android stock (RTC GPR5) */
     if (RTC_GPR5 == BYPASS_MAGIC) {
         RTC_GPR5 = 0U;
         fb_status_bar(1280U, 0xFFAA00FFU);
         say("[06] Bypass Android demande (GPR5) -> retour U-Boot\n");
+        flush_trampoline_log();
         busy_wait_s(10U);
         return 0;
     }
+
+    say_hex("[05c] @+0x1000     = ", rd32(self_base + 0x1000U));
+    say_hex("[05d] @+0x2000     = ", rd32(self_base + 0x2000U));
 
     /* 2. En-tete Stage-2 */
     const struct stage2_header *hdr =
@@ -373,7 +455,7 @@ int trampoline_main(uint32_t self_base)
     /* Barre verte = on appelle BL31 */
     fb_status_bar(1280U, 0xFF00CC44U);
     say("[17] Appel BL31 SMC 0x8000FF04 -> AArch64...\n");
-    say("     Si cet ecran reste fige : Linux Stage-2 plante tres tot\n");
+    flush_trampoline_log();
     busy_wait_s(2U);
 
     uint32_t ret = jump_aarch64_via_bl31(KERNEL_LOAD_ADDR, DTB_LOAD_ADDR);

@@ -23,8 +23,9 @@
 _start:
     push    {r4-r12, lr}
 
-    /* Calculer l'adresse de base reelle (position-independent) */
+    /* Calculer l'adresse de base reelle (position-independent) + passer lr pour reloc_off */
     adr     r0, _start
+    mov     r1, lr
     bl      trampoline_main
 
     /* Si trampoline_main retourne (bypass Android ou erreur), rendre la main a U-Boot */
