@@ -34,7 +34,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
             debootstrap qemu-user-static binfmt-support parted dosfstools e2fsprogs \
-            device-tree-compiler gcc-aarch64-linux-gnu bc bison flex libssl-dev make \
+            device-tree-compiler gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev pkg-config make \
             dpkg-dev xz-utils curl ca-certificates python3 git kmod
 
       - name: Preparer noyau Armbian sunxi64 6.12.58, DTB TV98 DDR3 et pilote Wi-Fi swt6621s
@@ -73,36 +73,35 @@ jobs:
           test -d "$HDR_DIR"
           chmod 755 /tmp/swt6621s/src/cc-wrapper.sh || true
 
-          echo "=== Verification/preparation fixdep et modpost sans syncconfig ==="
-          export QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
-          can_run_bin() {
-            local out rc=0
-            out="$("$1" 2>&1)" || rc=$?
-            if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then return 1; fi
-            if printf '%s' "$out" | grep -qiE 'not found|GLIBC_|cannot open shared object|Exec format error'; then return 1; fi
-            return 0
-          }
-          if ! can_run_bin "$HDR_DIR/scripts/basic/fixdep"; then
-            echo "fixdep arm64 non executable via QEMU_LD_PREFIX -> compilation native x86_64 directe"
-            gcc -O2 -I"$HDR_DIR/scripts/include" -o "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/basic/fixdep.c"
-          fi
-          if ! can_run_bin "$HDR_DIR/scripts/mod/modpost"; then
-            echo "modpost arm64 non executable via QEMU_LD_PREFIX -> compilation native x86_64 directe"
-            MODPOST_SRCS=(
-              "$HDR_DIR/scripts/mod/modpost.c"
-              "$HDR_DIR/scripts/mod/file2alias.c"
-              "$HDR_DIR/scripts/mod/sumversion.c"
-            )
-            [ -f "$HDR_DIR/scripts/mod/symsearch.c" ] && MODPOST_SRCS+=("$HDR_DIR/scripts/mod/symsearch.c")
-            gcc -O2 \
-              -I"$HDR_DIR/scripts/mod" \
-              -I"$HDR_DIR/scripts/include" \
-              -I"$HDR_DIR/include" \
-              -o "$HDR_DIR/scripts/mod/modpost" \
-              "${MODPOST_SRCS[@]}"
-          fi
-          can_run_bin "$HDR_DIR/scripts/basic/fixdep"
-          can_run_bin "$HDR_DIR/scripts/mod/modpost"
+          echo "=== Sauvegarde config/vermagic Armbian + construction officielle kbuild (olddefconfig + scripts) ==="
+          mkdir -p /tmp/hdr_bak
+          cp -a "$HDR_DIR/.config" /tmp/hdr_bak/.config
+          cp -a "$HDR_DIR/include/config" /tmp/hdr_bak/config
+          cp -a "$HDR_DIR/include/generated" /tmp/hdr_bak/generated
+          cp -a "$HDR_DIR/Module.symvers" /tmp/hdr_bak/Module.symvers
+
+          SWT_REAL_CC="aarch64-linux-gnu-gcc" \
+          make -C "$HDR_DIR" \
+            ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            HOSTCC=gcc CC="/tmp/swt6621s/src/cc-wrapper.sh" \
+            olddefconfig
+
+          SWT_REAL_CC="aarch64-linux-gnu-gcc" \
+          make -C "$HDR_DIR" \
+            ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            HOSTCC=gcc CC="/tmp/swt6621s/src/cc-wrapper.sh" \
+            -j"$(nproc)" scripts
+
+          # Restaurer la config/vermagic Armbian exacte (conserver les outils hote scripts/ fraichement compiles)
+          cp -a /tmp/hdr_bak/.config "$HDR_DIR/.config"
+          rm -rf "$HDR_DIR/include/config" "$HDR_DIR/include/generated"
+          cp -a /tmp/hdr_bak/config "$HDR_DIR/include/config"
+          cp -a /tmp/hdr_bak/generated "$HDR_DIR/include/generated"
+          cp -a /tmp/hdr_bak/Module.symvers "$HDR_DIR/Module.symvers"
+          touch "$HDR_DIR/include/config/auto.conf" "$HDR_DIR/include/generated/autoconf.h"
+
+          test -x "$HDR_DIR/scripts/basic/fixdep"
+          test -x "$HDR_DIR/scripts/mod/modpost"
           file "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/mod/modpost"
 
           echo "=== Compilation modules swt6621s (ARCH=arm64) ==="
