@@ -44,18 +44,23 @@ build_report() {
 # Canal 1 : fichier sur la partition FAT de la cle USB (lisible depuis le PC)
 # Canal 2 : fin de la partition 'empty' de l'eMMC (octet 12 Mio, 64 Kio) : lisible depuis Android
 #           par  dd if=/dev/block/by-name/empty bs=512 skip=24576 count=128
-# Garde-fou : on n'ecrit sur l'eMMC que si mmcblk0p14 fait exactement 31744 secteurs (= 'empty').
+# Garde-fou : on n'ecrit sur l'eMMC que si une partition *p14 fait exactement 31744 secteurs (= 'empty').
 flush_log_to_emmc() {
-    PSZ="$(cat /sys/block/mmcblk0/mmcblk0p14/size 2>/dev/null || echo 0)"
-    [ "$PSZ" = "31744" ] || return 0
-    [ -b /dev/mmcblk0p14 ] || return 0
-    build_report "$1" > /tmp/report.txt 2>&1
-    {
-        printf 'TV98LOG1\n'
-        head -c 65000 /tmp/report.txt
-    } > /tmp/report.bin 2>/dev/null
-    dd if=/tmp/report.bin of=/dev/mmcblk0p14 bs=512 seek=24576 count=127 conv=sync,fsync 2>/dev/null || true
-    sync
+    for p14 in /sys/block/mmcblk*/mmcblk*p14; do
+        [ -d "$p14" ] || continue
+        PSZ="$(cat "$p14/size" 2>/dev/null || echo 0)"
+        [ "$PSZ" = "31744" ] || continue
+        PDEV="/dev/$(basename "$p14")"
+        [ -b "$PDEV" ] || continue
+        build_report "$1" > /tmp/report.txt 2>&1
+        {
+            printf 'TV98LOG1\n'
+            head -c 65000 /tmp/report.txt
+        } > /tmp/report.bin 2>/dev/null
+        dd if=/tmp/report.bin of="$PDEV" bs=512 seek=24576 count=127 conv=sync,fsync 2>/dev/null || true
+        sync
+        break
+    done
 }
 
 flush_log_to_usb() {
@@ -84,10 +89,10 @@ log "================================================"
 
 flush_log_to_usb "init-tout-debut"
 
-# Attendre stabilisation USB Mass Storage et MMC (jusqu'a 20 s)
+# Attendre stabilisation USB Mass Storage et MMC (jusqu'a 10 s)
 log "Attente detection peripheriques USB / SD..."
 WAIT_SEC=0
-while [ "$WAIT_SEC" -lt 20 ]; do
+while [ "$WAIT_SEC" -lt 10 ]; do
     if ls /dev/sd* >/dev/null 2>&1; then
         sleep 1
         break
