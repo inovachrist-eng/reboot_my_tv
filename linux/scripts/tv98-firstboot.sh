@@ -76,12 +76,16 @@ fi
 
 # 3. Importer le hash SHA-512 local du mot de passe (console locale + sudo, zero secret en Git)
 if [[ -f /boot/tv98_passwd_hash ]]; then
-    if grep -Eq "^${TARGET_USER}:\\\$6\\\$" /boot/tv98_passwd_hash; then
-        chpasswd -e < /boot/tv98_passwd_hash
-        logger -t tv98-firstboot "Mot de passe local (hash SHA-512) applique pour $TARGET_USER."
-    else
-        logger -t tv98-firstboot "Format invalide dans /boot/tv98_passwd_hash (attendu ${TARGET_USER}:\$6\$...)."
-    fi
+    HASH_LINE="$(head -n1 /boot/tv98_passwd_hash | tr -d '\r')"
+    case "$HASH_LINE" in
+        "${TARGET_USER}:\$6\$"*)
+            printf '%s\n' "$HASH_LINE" | chpasswd -e
+            logger -t tv98-firstboot "Mot de passe local (hash SHA-512) applique pour $TARGET_USER."
+            ;;
+        *)
+            logger -t tv98-firstboot "Format invalide dans /boot/tv98_passwd_hash (attendu ${TARGET_USER}:\$6\$...)."
+            ;;
+    esac
     rm -f /boot/tv98_passwd_hash
 fi
 
@@ -108,7 +112,9 @@ fi
 
 # 5b. Nettoyage auto d'un eventuel initrd-overlay.img de mise a jour one-shot
 if [[ -f /boot/initrd-overlay.img && -f /boot/extlinux/extlinux.conf ]]; then
-    sed -i 's|INITRD /initrd-overlay\.img|INITRD /initrd.img|' /boot/extlinux/extlinux.conf
+    sed -i -e 's|INITRD /initrd-overlay\.img|INITRD /initrd.img|' \
+           -e 's|root=LABEL=TV98ROOT rw |root=LABEL=TV98ROOT ro |' \
+           /boot/extlinux/extlinux.conf
     rm -f /boot/initrd-overlay.img
     logger -t tv98-firstboot "initrd-overlay.img nettoye et extlinux.conf restaure."
 fi
@@ -120,6 +126,10 @@ fi
     uname -a || true
     echo "--- id $TARGET_USER ---"
     id "$TARGET_USER" || true
+    echo "--- shadow prefix ---"
+    awk -F: -v u="$TARGET_USER" '$1==u {print $1 ":" substr($2,1,4)}' /etc/shadow || true
+    echo "--- tv98-apply.log ---"
+    cat /var/log/tv98-apply.log 2>/dev/null || echo "(absent)"
     echo "--- lsblk ---"
     lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT || true
     echo "--- df -h ---"
