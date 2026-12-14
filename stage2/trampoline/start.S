@@ -49,19 +49,13 @@ jump_aarch64_via_bl31:
     mov     r6, r0              /* r6 = kernel_addr (0x40200000) */
     mov     r8, r1              /* r8 = dtb_addr    (0x44000000) */
 
-    /* 1. Desactiver D-cache (SCTLR.C = 0) AVANT le clean+invalidate */
-    mrc     p15, 0, r0, c1, c0, 0
-    bic     r0, r0, #(1 << 2)   /* C  : D-cache off */
-    mcr     p15, 0, r0, c1, c0, 0
-    dsb     sy
-    isb
-
-    /* 2. Nettoyer et invalider tout le D-Cache (L1 + L2) par set/way */
+    /* 1. Nettoyer et invalider tout le D-Cache (L1 + L2) pendant C=1 (identique U-Boot 0x4A00195A) */
     bl      flush_dcache_all
 
-    /* 3. Desactiver MMU, Branch Prediction et I-cache dans SCTLR */
+    /* 2. Desactiver MMU, D-cache, Branch Prediction et I-cache ensemble dans SCTLR */
     mrc     p15, 0, r0, c1, c0, 0
     bic     r0, r0, #(1 << 0)   /* M  : MMU off */
+    bic     r0, r0, #(1 << 2)   /* C  : D-cache off */
     bic     r0, r0, #(1 << 11)  /* Z  : Branch prediction off */
     bic     r0, r0, #(1 << 12)  /* I  : I-cache off */
     mcr     p15, 0, r0, c1, c0, 0

@@ -245,22 +245,29 @@ static uint32_t rd32(uint32_t addr)
 typedef void *(*uboot_blk_get_dev_t)(const char *ifname, int dev);
 typedef int (*uboot_part_get_info_t)(void *bdev, const char *name, uint32_t *info);
 typedef uint32_t (*uboot_blk_write_t)(void *bdev, uint32_t start, uint32_t blkcnt, const void *buf);
+typedef void (*uboot_cleanup_fn_t)(void);
 
-static void flush_trampoline_log(void)
+static uint32_t get_uboot_reloc_off(uint32_t *valid)
 {
-    uint32_t reloc_off = 0U;
-    uint32_t ok = 0U;
     if ((g_uboot_lr & 1U) != 0U && (g_uboot_lr & ~1U) >= 0x4A00714AU) {
         uint32_t cand = (g_uboot_lr & ~1U) - 0x4A00714AU;
         if (rd32(0x4A007120U + cand) == 0xB5702A01U) {
-            reloc_off = cand;
-            ok = 1U;
+            *valid = 1U;
+            return cand;
         }
     }
-    if (!ok && rd32(0x4A007120U) == 0xB5702A01U) {
-        reloc_off = 0U;
-        ok = 1U;
+    if (rd32(0x4A007120U) == 0xB5702A01U) {
+        *valid = 1U;
+        return 0U;
     }
+    *valid = 0U;
+    return 0U;
+}
+
+static void flush_trampoline_log(void)
+{
+    uint32_t ok = 0U;
+    uint32_t reloc_off = get_uboot_reloc_off(&ok);
     if (!ok) {
         return;
     }
@@ -452,11 +459,19 @@ int trampoline_main(uint32_t self_base, uint32_t uboot_lr)
         return 0;
     }
 
-    /* Barre verte = on appelle BL31 */
+    /* Barre verte = on appelle cleanup_before_linux puis BL31 */
     fb_status_bar(1280U, 0xFF00CC44U);
-    say("[17] Appel BL31 SMC 0x8000FF04 -> AArch64...\n");
+    say("[17] cleanup_before_linux + Appel BL31 SMC 0x8000FF04 -> AArch64...\n");
     flush_trampoline_log();
     busy_wait_s(2U);
+
+    /* Arreter proprement sunxi_flash, DMA (0x03002000) et IRQ 74 comme boot_jump_linux stock */
+    uint32_t reloc_ok = 0U;
+    uint32_t reloc_off = get_uboot_reloc_off(&reloc_ok);
+    if (reloc_ok) {
+        uboot_cleanup_fn_t uboot_cleanup = (uboot_cleanup_fn_t)(uintptr_t)(0x4A0029E5U + reloc_off);
+        uboot_cleanup();
+    }
 
     uint32_t ret = jump_aarch64_via_bl31(KERNEL_LOAD_ADDR, DTB_LOAD_ADDR);
 
