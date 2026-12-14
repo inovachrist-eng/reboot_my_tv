@@ -16,7 +16,7 @@ all: trampoline.bin
 start.o: start.S
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-main.o: main.c
+main.o: main.c font8x16.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 trampoline.elf: start.o main.o trampoline.ld
@@ -25,7 +25,7 @@ trampoline.elf: start.o main.o trampoline.ld
 
 trampoline.bin: trampoline.elf
 	$(OBJCOPY) -O binary $< $@
-	@sz=$$(stat -c%s $@); echo "trampoline.bin: $$sz bytes"; test $$sz -le 4096
+	@sz=$$(stat -c%s $@); echo "trampoline.bin: $$sz bytes"; test $$sz -le 8192
 
 clean:
 	rm -f start.o main.o trampoline.elf trampoline.bin

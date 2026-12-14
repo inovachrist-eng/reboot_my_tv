@@ -16,12 +16,68 @@ if [ -c /dev/console ]; then
 fi
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
-mkdir -p /mnt/probe /mnt/root
+mkdir -p /mnt/probe /mnt/root /mnt/log /tmp
+
+LOG_BUF="/tmp/stage2.log"
+: > "$LOG_BUF"
 
 log() {
     printf '[TV98-BOOT] %s\n' "$*"
+    printf '[TV98-BOOT] %s\n' "$*" >> "$LOG_BUF" 2>/dev/null || true
 }
 
+build_report() {
+    echo "===== TV98 STAGE-2 BOOT LOG ($1) ====="
+    uname -a 2>/dev/null || true
+    echo "--- uptime: $(cat /proc/uptime 2>/dev/null)"
+    echo "--- /proc/cmdline ---"
+    cat /proc/cmdline 2>/dev/null || true
+    echo "--- /dev block & video ---"
+    ls -la /dev/sd* /dev/mmcblk* /dev/fb* /dev/dri* 2>&1 || true
+    echo "--- Stage-2 init log ---"
+    cat "$LOG_BUF" 2>/dev/null || true
+    echo "--- dmesg (fin) ---"
+    dmesg 2>/dev/null | tail -c 40000 || true
+    echo "===== END LOG ($1) ====="
+}
+
+# Canal 1 : fichier sur la partition FAT de la cle USB (lisible depuis le PC)
+# Canal 2 : fin de la partition 'empty' de l'eMMC (octet 12 Mio, 64 Kio) : lisible depuis Android
+#           par  dd if=/dev/block/by-name/empty bs=512 skip=24576 count=128
+# Garde-fou : on n'ecrit sur l'eMMC que si une partition *p14 fait exactement 31744 secteurs (= 'empty').
+flush_log_to_emmc() {
+    for p14 in /sys/block/mmcblk*/mmcblk*p14; do
+        [ -d "$p14" ] || continue
+        PSZ="$(cat "$p14/size" 2>/dev/null || echo 0)"
+        [ "$PSZ" = "31744" ] || continue
+        PDEV="/dev/$(basename "$p14")"
+        [ -b "$PDEV" ] || continue
+        build_report "$1" > /tmp/report.txt 2>&1
+        {
+            printf 'TV98LOG1\n'
+            head -c 65000 /tmp/report.txt
+        } > /tmp/report.bin 2>/dev/null
+        dd if=/tmp/report.bin of="$PDEV" bs=512 seek=24576 count=127 conv=sync,fsync 2>/dev/null || true
+        sync
+        break
+    done
+}
+
+flush_log_to_usb() {
+    [ "$QEMU_TEST" -eq 1 ] && return 0
+    REASON="${1:-checkpoint}"
+    flush_log_to_emmc "$REASON"
+    for ldev in /dev/sd[a-z]1 /dev/sd[a-z][0-9]*; do
+        [ -b "$ldev" ] || continue
+        umount /mnt/log 2>/dev/null || true
+        if mount -t vfat -o rw,sync "$ldev" /mnt/log 2>/dev/null; then
+            build_report "$REASON" > /mnt/log/tv98-stage2-boot.log 2>/dev/null || true
+            sync
+            umount /mnt/log 2>/dev/null || true
+            break
+        fi
+    done
+}
 QEMU_TEST=0
 if grep -q 'tv98\.qemu_test=1' /proc/cmdline 2>/dev/null; then
     QEMU_TEST=1
@@ -31,10 +87,12 @@ log "================================================"
 log " TV98 Mini-LinuxBoot (1. USB -> 2. SD -> 3. eMMC)"
 log "================================================"
 
-# Attendre stabilisation USB Mass Storage et MMC (jusqu'a 4s)
+flush_log_to_usb "init-tout-debut"
+
+# Attendre stabilisation USB Mass Storage et MMC (jusqu'a 10 s)
 log "Attente detection peripheriques USB / SD..."
 WAIT_SEC=0
-while [ "$WAIT_SEC" -lt 4 ]; do
+while [ "$WAIT_SEC" -lt 10 ]; do
     if ls /dev/sd* >/dev/null 2>&1; then
         sleep 1
         break
@@ -42,6 +100,11 @@ while [ "$WAIT_SEC" -lt 4 ]; do
     sleep 1
     WAIT_SEC=$((WAIT_SEC + 1))
 done
+
+log "Noyau Stage-2 : $(uname -r 2>/dev/null) | kexec: $(command -v kexec || echo ABSENT) | devmem: $(command -v devmem || echo ABSENT)"
+log "cmdline: $(cat /proc/cmdline 2>/dev/null)"
+log "blocs: $(ls /dev/sd* /dev/mmcblk* 2>/dev/null | tr '\n' ' ')"
+flush_log_to_usb "init-demarre"
 
 # Fonction : tente de demarrer Linux depuis une partition donnee ($1=dev, $2=label)
 try_boot_partition() {
@@ -98,14 +161,20 @@ try_boot_partition() {
                 INITRD_ARG=""
             fi
 
-            log "Chargement kexec : $KPATH ($SRC_LABEL)"
+            log "Chargement kexec : $KPATH ($SRC_LABEL) FDT=$FDT_ARG INITRD=$INITRD_ARG"
             # shellcheck disable=SC2086
-            if kexec -l "$KPATH" $FDT_ARG $INITRD_ARG "$KARGS"; then
+            if kexec -l "$KPATH" $FDT_ARG $INITRD_ARG "$KARGS" >> "$LOG_BUF" 2>&1; then
                 umount /mnt/probe 2>/dev/null || true
-                log "Execution kexec -> demarrage Linux ($SRC_LABEL)..."
-                kexec -e
+                log "kexec -l OK -> ecriture tv98-stage2-boot.log puis kexec -e ($SRC_LABEL)..."
+                flush_log_to_usb "pre-kexec-$SRC_LABEL"
+                kexec -e >> "$LOG_BUF" 2>&1
+                log "ERREUR: kexec -e a retourne !"
+                flush_log_to_usb "kexec-exec-failed"
             else
                 log "Echec kexec -l sur $KPATH, tentative switch_root si rootfs complet..."
+                umount /mnt/probe 2>/dev/null || true
+                flush_log_to_usb "kexec-load-failed"
+                mount -o ro "$DEV" /mnt/probe 2>/dev/null || true
             fi
         fi
     fi
@@ -184,6 +253,7 @@ if [ "$QEMU_TEST" -eq 1 ]; then
 fi
 
 log "Activation bypass one-shot (RTC GPR5 = 0x54563938) -> retour Android stock..."
+flush_log_to_usb "fallback-android"
 if command -v devmem >/dev/null 2>&1; then
     devmem 0x07090114 32 0x54563938 || true
 fi

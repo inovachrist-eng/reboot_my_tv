@@ -7,7 +7,7 @@ import struct
 import sys
 import zlib
 
-HEADER_OFFSET = 0x1000
+HEADER_OFFSET = 0x2000
 HEADER_SIZE = 64
 PAYLOAD_ALIGN = 0x1000
 MAX_EMPTY_PART_BYTES = 16_252_928  # mmcblk0p14 (empty) = 31744 * 512 = 15.5 MiB

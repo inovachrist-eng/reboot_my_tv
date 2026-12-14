@@ -32,7 +32,7 @@
 		#size-cells = <2>;
 		ranges;
 		stdout-path = "serial0:115200n8";
-		bootargs = "console=ttyS0,115200 console=tty0 earlycon=uart,mmio32,0x05000000 loglevel=6";
+		bootargs = "console=ttyS0,115200 console=tty0 earlycon=uart,mmio32,0x05000000 clk_ignore_unused panic=10 loglevel=7";
 
 		/* Framebuffer HDMI 1280x720 ARGB8888 (disp_reserve=3686400,0xbbf26ac0 d'U-Boot stock) */
 		framebuffer@bbf26ac0 {
@@ -56,9 +56,9 @@
 		#size-cells = <2>;
 		ranges;
 
-		/* BL31 (TF-A @ 0x48000000) + OP-TEE (@ 0x48600000) conserves intacts */
+		/* BL31 (TF-A @ 0x48000000) + OP-TEE (@ 0x48600000) : 16 Mio (identique memreserve tv98-running.dtb) */
 		bl31_reserved: bl31@48000000 {
-			reg = <0x0 0x48000000 0x0 0x00800000>;
+			reg = <0x0 0x48000000 0x0 0x01000000>;
 			no-map;
 		};
 
@@ -151,6 +151,10 @@
 		reg = <0x36>;
 		wakeup-source;
 
+		vin1-supply = <&reg_vcc5v>;
+		vin2-supply = <&reg_vcc5v>;
+		vin3-supply = <&reg_vcc5v>;
+
 		regulators {
 			reg_dcdc1: dcdc1 {
 				regulator-always-on;
@@ -188,6 +192,14 @@
 			};
 		};
 	};
+};
+
+&pio {
+	vcc-pc-supply = <&reg_dldo1>;
+	vcc-pf-supply = <&reg_dldo1>;
+	vcc-pg-supply = <&reg_aldo1>;
+	vcc-ph-supply = <&reg_dldo1>;
+	vcc-pi-supply = <&reg_dldo1>;
 };
 
 /* Tous les ports USB Host (EHCI0..3 + OHCI0..3), USB1 VBUS sur PH8 */
