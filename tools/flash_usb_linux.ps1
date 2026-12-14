@@ -21,6 +21,12 @@ param(
 
     [switch]$SetLocalPassword,
 
+    [string]$WifiSsid = '',
+
+    [string]$WifiPassword = '',
+
+    [switch]$CopyStockFirmware,
+
     [switch]$Force
 )
 
@@ -111,6 +117,49 @@ if ($bootPart -and $bootPart.DriveLetter) {
         & python $hashScript --user inova --out $hashDest
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $hashDest)) {
             throw "Echec generation hash SHA-512 dans $hashDest."
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($WifiSsid)) {
+        $wifiUuid = [guid]::NewGuid().ToString()
+        $wifiDest = "$($bootPart.DriveLetter):\tv98_wifi.nmconnection"
+        $wifiContent = @"
+[connection]
+id=tv98-wifi
+uuid=$wifiUuid
+type=wifi
+autoconnect=true
+autoconnect-priority=100
+
+[wifi]
+mode=infrastructure
+ssid=$WifiSsid
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=$WifiPassword
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+"@ -replace "`r`n", "`n"
+        [IO.File]::WriteAllText($wifiDest, $wifiContent + "`n", (New-Object System.Text.UTF8Encoding($false)))
+        Write-Host "Profil Wi-Fi '$WifiSsid' (priorite 100) enregistre dans $wifiDest (importe puis supprime au 1er boot)."
+    }
+
+    if ($CopyStockFirmware) {
+        $fwSrc = 'D:\CODAGE\reboot_my_tv\backups\tv98_stock\vendor_firmware\firmware'
+        if (Test-Path $fwSrc) {
+            $fwDst = "$($bootPart.DriveLetter):\tv98_firmware"
+            New-Item -ItemType Directory -Path $fwDst -Force | Out-Null
+            $copied = 0
+            Get-ChildItem -Path $fwSrc -File | Where-Object { $_.Name -match '^(SWT6621|EA6621|EA6521|SEEKWAVE)' } | ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination $fwDst -Force
+                $copied++
+            }
+            Write-Host "Firmwares stock Wi-Fi/BT copies ($copied fichiers) dans $fwDst."
         }
     }
 }

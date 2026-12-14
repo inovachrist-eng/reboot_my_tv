@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# tv98-firstboot.sh — Initialisation au premier demarrage de la cle USB Linux
+# tv98-firstboot.sh — Initialisation au premier demarrage de la cle USB Linux V2
 # - Regenere machine-id et les cles d'hote SSH uniques (H13)
-# - S'assure que le compte principal `inova` existe et est configure (sudoers, LightDM, worker)
+# - Installe d'eventuels firmwares locaux (/boot/tv98_firmware/* -> /lib/firmware/)
+# - S'assure que le compte principal `inova` existe et est configure
 # - Importe la cle SSH publique (/boot/ssh_authorized_keys) et le hash de mot de passe
 #   local (/boot/tv98_passwd_hash) puis les supprime de la partition FAT32 (H10)
-# - Importe une eventuelle config Wi-Fi (/boot/tv98_wifi.nmconnection)
-# - Etend la partition racine ext4 sur toute la capacite de la cle USB
-# - Ecrit un diagnostic synthese dans /boot/tv98-linux-diag.log
+# - Importe la config Wi-Fi (/boot/tv98_wifi.nmconnection), charge le pilote Wi-Fi et la supprime
+# - Configure UFW (SSH 22/tcp + mDNS 5353/udp) et etend la partition racine ext4
+# - Execute le diagnostic automatique (/boot/tv98-boot-diag.log)
 # ==============================================================================
 set -euo pipefail
 
@@ -29,45 +30,33 @@ if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
     logger -t tv98-firstboot "Cles d'hote SSH uniques generees."
 fi
 
-# 1b. Garantir la presence du compte principal `inova` (migration propre depuis tvbox si existant)
+# 1b. Garantir la presence du compte principal `inova`
 if ! id -u "$TARGET_USER" >/dev/null 2>&1; then
-    useradd -m -s /bin/bash -G sudo,video,audio,netdev,plugdev "$TARGET_USER"
+    useradd -m -s /bin/bash -G sudo,video,audio,netdev,plugdev,adm,systemd-journal "$TARGET_USER"
     passwd -l "$TARGET_USER"
     logger -t tv98-firstboot "Utilisateur $TARGET_USER cree."
 fi
 
 install -d -m 755 -o "$TARGET_USER" -g "$TARGET_USER" "/home/$TARGET_USER/Desktop"
-if [[ ! -f "/home/$TARGET_USER/Desktop/toggle-gui.desktop" && -f /home/tvbox/Desktop/toggle-gui.desktop ]]; then
-    cp /home/tvbox/Desktop/toggle-gui.desktop "/home/$TARGET_USER/Desktop/toggle-gui.desktop"
-    chmod 755 "/home/$TARGET_USER/Desktop/toggle-gui.desktop"
-fi
 chown -R "${TARGET_USER}:${TARGET_USER}" "/home/$TARGET_USER/Desktop"
 
-# Mettre a jour sudoers (toggle-gui uniquement, sans NOPASSWD: ALL), LightDM et worker
-cat > /etc/sudoers.d/tv98-toggle-gui <<EOF
-${TARGET_USER} ALL=(root) NOPASSWD: /usr/local/sbin/toggle-gui.sh
-EOF
-chmod 440 /etc/sudoers.d/tv98-toggle-gui
-visudo -cf /etc/sudoers.d/tv98-toggle-gui
-
-if [[ -f /etc/lightdm/lightdm.conf.d/50-tv98-autologin.conf ]]; then
-    sed -i "s/^autologin-user=.*/autologin-user=${TARGET_USER}/" /etc/lightdm/lightdm.conf.d/50-tv98-autologin.conf
-fi
-
-if [[ -f /etc/systemd/system/tv98-worker@.service ]]; then
-    sed -i "s/^User=.*/User=${TARGET_USER}/" /etc/systemd/system/tv98-worker@.service
+# 1c. Importer d'eventuels firmwares Wi-Fi/BT locaux deposes sur /boot/tv98_firmware/
+if [[ -d /boot/tv98_firmware ]]; then
+    install -d -m 755 /lib/firmware/seekwave
+    for fw in /boot/tv98_firmware/*; do
+        [[ -f "$fw" ]] || continue
+        install -m 644 -o root -g root "$fw" "/lib/firmware/seekwave/$(basename "$fw")"
+        install -m 644 -o root -g root "$fw" "/lib/firmware/$(basename "$fw")"
+    done
+    rm -rf /boot/tv98_firmware
+    logger -t tv98-firstboot "Firmwares locaux installes dans /lib/firmware/seekwave et /lib/firmware."
 fi
 
 # 2. Importer la cle SSH publique si deposee sur la partition boot FAT32 (H10)
-if [[ -f /boot/ssh_authorized_keys || -f /home/tvbox/.ssh/authorized_keys ]]; then
+if [[ -f /boot/ssh_authorized_keys ]]; then
     install -d -m 700 -o "$TARGET_USER" -g "$TARGET_USER" "/home/$TARGET_USER/.ssh"
-    if [[ -f /home/tvbox/.ssh/authorized_keys ]]; then
-        cat /home/tvbox/.ssh/authorized_keys >> "/home/$TARGET_USER/.ssh/authorized_keys"
-    fi
-    if [[ -f /boot/ssh_authorized_keys ]]; then
-        cat /boot/ssh_authorized_keys >> "/home/$TARGET_USER/.ssh/authorized_keys"
-        rm -f /boot/ssh_authorized_keys
-    fi
+    cat /boot/ssh_authorized_keys >> "/home/$TARGET_USER/.ssh/authorized_keys"
+    rm -f /boot/ssh_authorized_keys
     sort -u -o "/home/$TARGET_USER/.ssh/authorized_keys" "/home/$TARGET_USER/.ssh/authorized_keys"
     chown "${TARGET_USER}:${TARGET_USER}" "/home/$TARGET_USER/.ssh/authorized_keys"
     chmod 600 "/home/$TARGET_USER/.ssh/authorized_keys"
@@ -89,16 +78,27 @@ if [[ -f /boot/tv98_passwd_hash ]]; then
     rm -f /boot/tv98_passwd_hash
 fi
 
-# 4. Importer une connexion Wi-Fi NetworkManager optionnelle deposee localement
+# 4. Importer la connexion Wi-Fi NetworkManager deposee localement (zero secret en Git)
 if [[ -f /boot/tv98_wifi.nmconnection ]]; then
     install -d -m 700 /etc/NetworkManager/system-connections
     install -m 600 -o root -g root /boot/tv98_wifi.nmconnection /etc/NetworkManager/system-connections/tv98-wifi.nmconnection
     rm -f /boot/tv98_wifi.nmconnection
+    modprobe skw_sdio_lite || true
+    modprobe swt6621s_wifi || true
     systemctl try-reload-or-restart NetworkManager || true
-    logger -t tv98-firstboot "Configuration Wi-Fi importee."
+    sleep 2
+    nmcli con reload || true
+    nmcli con up tv98-wifi || true
+    logger -t tv98-firstboot "Configuration Wi-Fi importee et activee."
 fi
 
-# 5. Etendre la partition racine (ex: /dev/sda2 ou /dev/mmcblk0p2) sur tout le disque
+# 4b. Regles pare-feu UFW : autoriser SSH (22/tcp) et mDNS (5353/udp)
+if command -v ufw >/dev/null 2>&1; then
+    ufw allow 22/tcp >/dev/null 2>&1 || true
+    ufw allow 5353/udp >/dev/null 2>&1 || true
+fi
+
+# 5. Etendre la partition racine (ex: /dev/sda2) sur tout le disque
 ROOT_DEV="$(findmnt -n -o SOURCE / || true)"
 if [[ -n "$ROOT_DEV" ]] && command -v growpart >/dev/null 2>&1; then
     DISK="$(lsblk -no PKNAME "$ROOT_DEV" 2>/dev/null | head -n1 || true)"
@@ -110,33 +110,10 @@ if [[ -n "$ROOT_DEV" ]] && command -v growpart >/dev/null 2>&1; then
     fi
 fi
 
-# 5b. Nettoyage auto d'un eventuel initrd-overlay.img de mise a jour one-shot
-if [[ -f /boot/initrd-overlay.img && -f /boot/extlinux/extlinux.conf ]]; then
-    sed -i -e 's|INITRD /initrd-overlay\.img|INITRD /initrd.img|' \
-           -e 's|root=LABEL=TV98ROOT rw |root=LABEL=TV98ROOT ro |' \
-           /boot/extlinux/extlinux.conf
-    rm -f /boot/initrd-overlay.img
-    logger -t tv98-firstboot "initrd-overlay.img nettoye et extlinux.conf restaure."
+# 6. Diagnostic automatique sur /boot
+if [[ -x /usr/local/sbin/tv98-boot-diag.sh ]]; then
+    /usr/local/sbin/tv98-boot-diag.sh || true
 fi
-
-# 6. Rapport de diagnostic sur /boot (lisible sans SSH si besoin)
-{
-    echo "=== TV98 LINUX FIRSTBOOT DIAG ==="
-    date -u || true
-    uname -a || true
-    echo "--- id $TARGET_USER ---"
-    id "$TARGET_USER" || true
-    echo "--- shadow prefix ---"
-    awk -F: -v u="$TARGET_USER" '$1==u {print $1 ":" substr($2,1,4)}' /etc/shadow || true
-    echo "--- tv98-apply.log ---"
-    cat /var/log/tv98-apply.log 2>/dev/null || echo "(absent)"
-    echo "--- lsblk ---"
-    lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT || true
-    echo "--- df -h ---"
-    df -h / /boot || true
-    echo "--- systemctl --failed ---"
-    systemctl --failed --no-pager || true
-} > /boot/tv98-linux-diag.log 2>&1 || true
 
 mkdir -p "$(dirname "$STAMP")"
 date -u > "$STAMP"

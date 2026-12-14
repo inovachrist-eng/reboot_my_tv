@@ -1,0 +1,1 @@
+inova ALL=(root) NOPASSWD: /usr/local/sbin/tv-ctl gui, /usr/local/sbin/tv-ctl cli, /usr/local/sbin/tv-ctl restart, /usr/local/sbin/tv-ctl diag, /usr/local/sbin/tv-ctl wifi-reconnect, /usr/local/sbin/toggle-gui.sh

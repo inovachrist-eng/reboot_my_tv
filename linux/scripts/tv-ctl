@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# tv-ctl — Helper privilegie (root) pour la commande `tv` (TV98 Linux)
+# Sous-commandes strictement limitees par sudoers (/etc/sudoers.d/tv98-tv-ctl)
+# ==============================================================================
+set -euo pipefail
+
+ACTION="${1:-}"
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+    printf '[ERREUR] tv-ctl doit etre execute en root (via `tv`).\n' >&2
+    exit 1
+fi
+
+case "$ACTION" in
+    gui)
+        printf '[INFO] Activation du mode graphique (XFCE / LightDM)...\n'
+        systemctl set-default graphical.target >/dev/null
+        systemctl start lightdm.service
+        sleep 2
+        if systemctl is-active --quiet lightdm.service; then
+            printf '[OK] Interface graphique active.\n'
+        else
+            printf '[ERREUR] LightDM ne semble pas actif. Verifiez : tv logs gui\n' >&2
+            exit 1
+        fi
+        ;;
+    cli)
+        printf '[INFO] Passage en mode console 24h/24 (multi-user.target)...\n'
+        systemctl set-default multi-user.target >/dev/null
+        if systemctl is-active --quiet lightdm.service; then
+            systemctl stop lightdm.service || true
+            for _ in 1 2 3 4 5; do
+                pgrep -x Xorg >/dev/null 2>&1 || break
+                sleep 1
+            done
+        fi
+        mem_avail="$(awk '/MemAvailable:/ {printf "%.0f Mio", $2/1024}' /proc/meminfo 2>/dev/null || echo 'n/a')"
+        printf '[OK] Mode 24h/24 actif (SSH et services conserves). RAM disponible : %s\n' "$mem_avail"
+        ;;
+    restart)
+        printf '[INFO] Redemarrage propre de la session graphique (LightDM)...\n'
+        systemctl restart lightdm.service
+        sleep 2
+        if systemctl is-active --quiet lightdm.service; then
+            printf '[OK] Interface graphique redemarree.\n'
+        else
+            printf '[ERREUR] Echec redemarrage LightDM. Verifiez : tv logs gui\n' >&2
+            exit 1
+        fi
+        ;;
+    diag)
+        if [[ -x /usr/local/sbin/tv98-boot-diag.sh ]]; then
+            /usr/local/sbin/tv98-boot-diag.sh
+            printf '[OK] Diagnostic ecrit dans /boot/tv98-boot-diag.log\n'
+        else
+            printf '[ERREUR] /usr/local/sbin/tv98-boot-diag.sh introuvable.\n' >&2
+            exit 1
+        fi
+        ;;
+    wifi-reconnect)
+        printf '[INFO] Reinitialisation NetworkManager...\n'
+        systemctl restart NetworkManager.service
+        sleep 2
+        nmcli networking on >/dev/null 2>&1 || true
+        printf '[OK] NetworkManager redemarre.\n'
+        ;;
+    *)
+        printf '[ERREUR] Action non autorisee : %s\n' "$ACTION" >&2
+        exit 2
+        ;;
+esac
