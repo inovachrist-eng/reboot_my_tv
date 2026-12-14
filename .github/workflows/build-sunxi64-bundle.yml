@@ -1,0 +1,103 @@
+name: Build TV98 sunxi64 Kernel Bundle (Armbian 6.12.58 + DTB TV98)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "feature/*"]
+    paths:
+      - "tools/patch_sunxi64_dtb.py"
+      - ".github/workflows/build-sunxi64-bundle.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-sunxi64-bundle:
+    name: Build Armbian 6.12.58 sunxi64 + TV98 DTB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ARMBIAN_VER: "25.11.2"
+      KREL: "6.12.58-current-sunxi64"
+      IMG_DEB_URL: "https://apt.armbian.com/pool/main/l/linux-6.12.58/linux-image-current-sunxi64_25.11.2_arm64__6.12.58-S7475-Deeea-P4795-Cd434Hb74f-HK01ba-Vc222-B2135-R448a.deb"
+      DTB_DEB_URL: "https://apt.armbian.com/pool/main/l/linux-dtb-current-sunxi64/linux-dtb-current-sunxi64_25.11.2_arm64__6.12.58-S7475-Deeea-P4795-Cd434Hb74f-HK01ba-Vc222-B2135-R448a.deb"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Installer outils DTB et packaging
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            device-tree-compiler dpkg-dev binutils xz-utils python3 curl
+
+      - name: Telecharger et extraire les paquets Armbian sunxi64 6.12.58
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/debs /tmp/ext dist_sunxi64
+          curl -fsSL -o /tmp/debs/image.deb "$IMG_DEB_URL"
+          curl -fsSL -o /tmp/debs/dtb.deb "$DTB_DEB_URL"
+          ls -lh /tmp/debs/
+          dpkg-deb -x /tmp/debs/image.deb /tmp/ext
+          dpkg-deb -x /tmp/debs/dtb.deb /tmp/ext
+          ls -la /tmp/ext/boot/
+
+      - name: Verifier la configuration noyau (.config bloquant + sonde SeekWave)
+        run: |
+          set -euo pipefail
+          CFG="/tmp/ext/boot/config-${KREL}"
+          test -s "$CFG"
+          echo "=== Options critiques TV98 dans $CFG ==="
+          grep -E '^(CONFIG_MFD_AC200|CONFIG_AC200_PHY|CONFIG_DWMAC_SUN8I|CONFIG_DRM_SUN4I|CONFIG_DRM_PANFROST|CONFIG_USB_EHCI_HCD|CONFIG_USB_EHCI_HCD_PLATFORM|CONFIG_PHY_SUN4I_USB|CONFIG_USB_STORAGE|CONFIG_BLK_DEV_SD|CONFIG_EXT4_FS|CONFIG_VFAT_FS|CONFIG_MMC_SUNXI|CONFIG_PWRSEQ_SIMPLE)=' "$CFG" || true
+
+          echo "=== Recherche pilotes SeekWave / SV6160 / SWT6621 ==="
+          grep -iE 'skw|seekwave|6160|6621' "$CFG" || echo "(aucune option SeekWave dans .config)"
+          find "/tmp/ext/lib/modules/${KREL}" -iname '*skw*' -o -iname '*6621*' -o -iname '*6160*' || true
+
+          for opt in CONFIG_MFD_AC200 CONFIG_AC200_PHY CONFIG_DWMAC_SUN8I CONFIG_DRM_SUN4I CONFIG_DRM_PANFROST CONFIG_USB_STORAGE CONFIG_PHY_SUN4I_USB CONFIG_EXT4_FS; do
+            if ! grep -Eq "^${opt}=(y|m)$" "$CFG"; then
+              echo "::error::Option noyau critique absente : $opt"
+              exit 1
+            fi
+          done
+
+      - name: Patcher et compiler sun50i-h616-tv98-sunxi64.dtb (avec verification round-trip)
+        run: |
+          set -euo pipefail
+          BASE_DTB="/tmp/ext/boot/dtb-${KREL}/allwinner/sun50i-h618-orangepi-zero2w.dtb"
+          test -s "$BASE_DTB"
+          dtc -I dtb -O dts -o /tmp/base.dts "$BASE_DTB"
+          python3 tools/patch_sunxi64_dtb.py --in /tmp/base.dts --out /tmp/tv98-sunxi64.dts
+          dtc -I dts -O dtb -o dist_sunxi64/sun50i-h616-tv98-sunxi64.dtb /tmp/tv98-sunxi64.dts
+
+          echo "=== Verification round-trip du DTB final ==="
+          dtc -I dtb -O dts -o /tmp/check.dts dist_sunxi64/sun50i-h616-tv98-sunxi64.dtb
+          for pat in 'bl31@48000000' 'sec-mem@bb000000' 'gpu@1800000' 'ethernet@5030000' 'x-powers,ac200-ephy-sunxi' 'hdmi@6000000' 'display-engine' 'tv98-usb1-vbus'; do
+            grep -q "$pat" /tmp/check.dts || { echo "::error::Motif manquant dans DTB final: $pat"; exit 1; }
+          done
+          echo "OK: DTB TV98 sunxi64 compile et verifie ($(stat -c '%s' dist_sunxi64/sun50i-h616-tv98-sunxi64.dtb) octets)."
+
+      - name: Empaqueter Image, modules et SHA256SUMS
+        run: |
+          set -euo pipefail
+          cp "/tmp/ext/boot/vmlinuz-${KREL}" dist_sunxi64/Image-sunxi64
+          cp "/tmp/ext/boot/config-${KREL}" "dist_sunxi64/config-${KREL}"
+
+          # Verifier magic ARM64 Image ('ARMd' a l'offset 0x38)
+          MAGIC="$(dd if=dist_sunxi64/Image-sunxi64 bs=1 skip=56 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+          echo "Image-sunxi64 magic @0x38 = $MAGIC (attendu 41524d64)"
+          test "$MAGIC" = "41524d64"
+
+          tar -czf "dist_sunxi64/modules-${KREL}.tar.gz" -C /tmp/ext/lib/modules "${KREL}"
+          (cd dist_sunxi64 && sha256sum Image-sunxi64 sun50i-h616-tv98-sunxi64.dtb "config-${KREL}" "modules-${KREL}.tar.gz" > SHA256SUMS.txt)
+          ls -lh dist_sunxi64/
+          cat dist_sunxi64/SHA256SUMS.txt
+
+      - name: Publier le bundle noyau sunxi64
+        uses: actions/upload-artifact@v4
+        with:
+          name: tv98-sunxi64-kernel-bundle
+          path: dist_sunxi64/
+          retention-days: 14
