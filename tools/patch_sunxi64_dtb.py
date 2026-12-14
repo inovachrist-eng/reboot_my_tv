@@ -163,14 +163,14 @@ def patch_dts(text: str) -> str:
         new_mem = '\n\t\tdevice_type = "memory";\n\t\treg = <0x00 0x40000000 0x00 0x80000000>;\n\t'
         text = text[: m_bo + 1] + new_mem + text[m_bc:]
     else:
-        _, root_bo, _ = find_node_span(text, "/")
+        _, root_bo, root_bc = find_node_span(text, "/")
         mem_node = (
             '\n\tmemory@40000000 {\n'
             '\t\tdevice_type = "memory";\n'
             '\t\treg = <0x00 0x40000000 0x00 0x80000000>;\n'
             '\t};\n'
         )
-        text = text[: root_bo + 1] + mem_node + text[root_bo + 1 :]
+        text = text[:root_bc] + mem_node + text[root_bc:]
 
     # 4. Ports USB TV98 : desactiver musb OTG (usb@5100000), activer ehci0 (5101000) + ohci0 (5101400)
     text = set_node_status(text, "usb@5100000", "disabled")
