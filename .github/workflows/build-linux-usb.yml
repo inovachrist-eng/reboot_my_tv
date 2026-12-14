@@ -93,20 +93,23 @@ jobs:
           sudo install -o root -g root -m 755 linux/scripts/toggle-gui.sh "$ROOTFS/usr/local/sbin/toggle-gui.sh"
           sudo install -o root -g root -m 755 linux/scripts/network-autoreconnect.sh "$ROOTFS/usr/local/sbin/network-autoreconnect.sh"
           sudo install -o root -g root -m 755 linux/scripts/tv98-firstboot.sh "$ROOTFS/usr/local/sbin/tv98-firstboot.sh"
+          sudo install -o root -g root -m 755 linux/scripts/tv98-set-azerty.py "$ROOTFS/usr/local/sbin/tv98-set-azerty.py"
           sudo install -D -o root -g root -m 644 linux/config/sshd_config.d/99-hardened.conf "$ROOTFS/etc/ssh/sshd_config.d/99-hardened.conf"
           sudo install -D -o root -g root -m 644 linux/config/journald.conf.d/99-persistent.conf "$ROOTFS/etc/systemd/journald.conf.d/99-persistent.conf"
           sudo install -D -o root -g root -m 644 linux/config/system.conf.d/99-watchdog.conf "$ROOTFS/etc/systemd/system.conf.d/99-watchdog.conf"
+          sudo install -D -o root -g root -m 644 linux/config/xorg/00-keyboard.conf "$ROOTFS/etc/X11/xorg.conf.d/00-keyboard.conf"
           sudo install -D -o root -g root -m 644 linux/config/systemd/network-autoreconnect.service "$ROOTFS/etc/systemd/system/network-autoreconnect.service"
           sudo install -D -o root -g root -m 644 linux/config/systemd/network-autoreconnect.timer "$ROOTFS/etc/systemd/system/network-autoreconnect.timer"
           sudo install -D -o root -g root -m 644 linux/config/systemd/tv98-worker@.service "$ROOTFS/etc/systemd/system/tv98-worker@.service"
           sudo install -D -o root -g root -m 644 linux/config/systemd/tv98-firstboot.service "$ROOTFS/etc/systemd/system/tv98-firstboot.service"
-          sudo install -d -m 755 "$ROOTFS/home/tvbox/Desktop"
-          sudo install -m 755 linux/config/desktop/toggle-gui.desktop "$ROOTFS/home/tvbox/Desktop/toggle-gui.desktop"
+          sudo install -D -o root -g root -m 644 linux/config/systemd/tv98-console-azerty.service "$ROOTFS/etc/systemd/system/tv98-console-azerty.service"
+          sudo install -d -m 755 "$ROOTFS/home/inova/Desktop"
+          sudo install -m 755 linux/config/desktop/toggle-gui.desktop "$ROOTFS/home/inova/Desktop/toggle-gui.desktop"
           sudo touch "$ROOTFS/etc/tv98-rootfs"
 
           sudo chroot "$ROOTFS" bash -euo pipefail -c '
-            chown -R tvbox:tvbox /home/tvbox/Desktop
-            systemctl enable network-autoreconnect.timer tv98-firstboot.service
+            chown -R inova:inova /home/inova/Desktop
+            systemctl enable network-autoreconnect.timer tv98-firstboot.service tv98-console-azerty.service
           '
 
           sudo tee "$ROOTFS/etc/fstab" >/dev/null <<'EOF'
@@ -255,16 +258,19 @@ jobs:
           DEFAULT_TGT="$(readlink /tmp/val_root/etc/systemd/system/default.target)"
           echo "default.target -> $DEFAULT_TGT"
           echo "$DEFAULT_TGT" | grep -q 'multi-user\.target$'
-          for svc in ssh.service NetworkManager.service systemd-timesyncd.service avahi-daemon.service zramswap.service tv98-firstboot.service; do
+          for svc in ssh.service NetworkManager.service systemd-timesyncd.service avahi-daemon.service zramswap.service tv98-firstboot.service tv98-console-azerty.service; do
             find /tmp/val_root/etc/systemd/system -name "$svc" | grep -q . || { echo "::error::Service attendu non active: $svc"; exit 1; }
           done
+          test -s /tmp/val_root/etc/X11/xorg.conf.d/00-keyboard.conf
+          grep -q 'XKBLAYOUT="fr"' /tmp/val_root/etc/default/keyboard
+          grep -q '^inova:' /tmp/val_root/etc/passwd
           find /tmp/val_root/etc/systemd/system/timers.target.wants -name "network-autoreconnect.timer" | grep -q .
           ! grep -iE 'lightdm|xfce|graphical\.target' \
             /tmp/val_root/etc/systemd/system/tv98-*.service \
             /tmp/val_root/etc/systemd/system/network-autoreconnect.*
 
           echo "=== 6. Permissions scripts admin, sudoers (visudo -c) et securite (H10, H11, H13) ==="
-          for sc in toggle-gui.sh network-autoreconnect.sh tv98-firstboot.sh; do
+          for sc in toggle-gui.sh network-autoreconnect.sh tv98-firstboot.sh tv98-set-azerty.py; do
             p="/tmp/val_root/usr/local/sbin/$sc"
             owner="$(stat -c '%u:%g' "$p")"
             mode="$(stat -c '%a' "$p")"

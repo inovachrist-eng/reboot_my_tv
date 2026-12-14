@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genere une ligne 'tvbox:$6$...' (SHA-512 crypt compatible glibc chpasswd -e).
+"""Genere une ligne 'inova:$6$...' (SHA-512 crypt compatible glibc chpasswd -e).
 
 Usage:
   python tools/gen_passwd_hash.py --out E:\\tv98_passwd_hash
@@ -88,7 +88,7 @@ def self_test() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Genere un fichier tv98_passwd_hash ($6$).")
-    parser.add_argument("--user", default="tvbox", help="Nom d'utilisateur Linux (defaut: tvbox)")
+    parser.add_argument("--user", default="inova", help="Nom d'utilisateur Linux (defaut: inova)")
     parser.add_argument("--stdin", action="store_true", help="Lire le mot de passe depuis stdin")
     parser.add_argument("--out", help="Chemin du fichier de sortie (ex: E:\\tv98_passwd_hash)")
     parser.add_argument("--self-test", action="store_true", help="Executer le test officiel glibc et quitter")

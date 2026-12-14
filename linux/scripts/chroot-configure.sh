@@ -46,9 +46,19 @@ INITRD=No apt-get install -y -qq --no-install-recommends -t bookworm-backports \
     linux-image-arm64
 apt-mark hold linux-image-arm64
 
-# 3. Base systeme + NTP/Wi-Fi (H12) + mode 24h/24 + XFCE/LightDM (activable a la demande)
+# 3. Pre-configurer clavier AZERTY (fr/latin9) + Base systeme + NTP/Wi-Fi (H12) + mode 24h/24 + XFCE/LightDM
+mkdir -p /etc/default
+cat > /etc/default/keyboard <<'EOF'
+XKBMODEL="pc105"
+XKBLAYOUT="fr"
+XKBVARIANT="latin9"
+XKBOPTIONS=""
+BACKSPACE="guess"
+EOF
+
 apt-get install -y -qq --no-install-recommends \
     systemd systemd-sysv systemd-timesyncd udev dbus sudo locales tzdata ca-certificates \
+    kbd console-setup keyboard-configuration \
     openssh-server network-manager wpasupplicant wireless-regdb avahi-daemon \
     iputils-ping curl git htop nano cloud-guest-utils e2fsprogs dosfstools \
     zram-tools ufw python3 \
@@ -63,7 +73,7 @@ echo "Generation unique initramfs pour noyau : $KVER"
 update-initramfs -c -k "$KVER"
 apt-mark hold "linux-image-${KVER}" || true
 
-# 5. Identite reseau, locales et utilisateur tvbox (H10, H11 : aucun secret, pas de NOPASSWD: ALL)
+# 5. Identite reseau, locales et utilisateur inova (H10, H11 : aucun secret, pas de NOPASSWD: ALL)
 echo "tv98" > /etc/hostname
 cat > /etc/hosts <<'EOF'
 127.0.0.1 localhost
@@ -75,13 +85,13 @@ sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
 locale-gen
 echo "LANG=fr_FR.UTF-8" > /etc/default/locale
 
-useradd -m -s /bin/bash -G sudo,video,audio,netdev,plugdev tvbox
+useradd -m -s /bin/bash -G sudo,video,audio,netdev,plugdev inova
 passwd -l root
-passwd -l tvbox
+passwd -l inova
 
 # H11 : sudo protege par mot de passe (groupe sudo) ; exception NOPASSWD strictement limitee a toggle-gui.sh
 cat > /etc/sudoers.d/tv98-toggle-gui <<'EOF'
-tvbox ALL=(root) NOPASSWD: /usr/local/sbin/toggle-gui.sh
+inova ALL=(root) NOPASSWD: /usr/local/sbin/toggle-gui.sh
 EOF
 chmod 440 /etc/sudoers.d/tv98-toggle-gui
 visudo -cf /etc/sudoers.d/tv98-toggle-gui
@@ -90,7 +100,7 @@ visudo -cf /etc/sudoers.d/tv98-toggle-gui
 mkdir -p /etc/lightdm/lightdm.conf.d
 cat > /etc/lightdm/lightdm.conf.d/50-tv98-autologin.conf <<'EOF'
 [Seat:*]
-autologin-user=tvbox
+autologin-user=inova
 autologin-user-timeout=0
 user-session=xfce
 EOF

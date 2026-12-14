@@ -1,6 +1,7 @@
 [Unit]
 Description=Initialisation premier demarrage TV98 (extension cle USB + import cle SSH)
 After=local-fs.target boot.mount
+Before=getty@tty1.service display-manager.service
 ConditionPathExists=!/var/lib/tv98-firstboot.done
 
 [Service]

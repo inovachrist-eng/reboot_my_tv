@@ -108,7 +108,7 @@ if ($bootPart -and $bootPart.DriveLetter) {
     if ($SetLocalPassword) {
         $hashScript = Join-Path $PSScriptRoot 'gen_passwd_hash.py'
         $hashDest = "$($bootPart.DriveLetter):\tv98_passwd_hash"
-        & python $hashScript --user tvbox --out $hashDest
+        & python $hashScript --user inova --out $hashDest
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $hashDest)) {
             throw "Echec generation hash SHA-512 dans $hashDest."
         }
