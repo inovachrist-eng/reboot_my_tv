@@ -206,6 +206,19 @@ def patch_dts(text: str) -> str:
     # 5. Activer GPU Mali-G31 MP2 (Panfrost)
     text = set_node_status(text, "gpu@1800000", "okay")
 
+    # 5b. Plages de tension PMIC AXP313a adaptees a la TV98 DDR3 (ne JAMAIS forcer 1,10 V sur DDR3!)
+    def set_regulator_range(dts: str, reg_node: str, min_hex: str, max_hex: str) -> str:
+        _, bo, bc = find_node_span(dts, reg_node)
+        body = dts[bo + 1 : bc]
+        body, n1 = re.subn(r"regulator-min-microvolt\s*=\s*<[^>]*>;", f"regulator-min-microvolt = <{min_hex}>;", body, count=1)
+        body, n2 = re.subn(r"regulator-max-microvolt\s*=\s*<[^>]*>;", f"regulator-max-microvolt = <{max_hex}>;", body, count=1)
+        assert n1 == 1 and n2 == 1, f"Plage tension introuvable dans {reg_node}"
+        return dts[: bo + 1] + body + dts[bc:]
+
+    text = set_regulator_range(text, "dcdc1", "0x7a120", "0x33e140")  # 0.50 V .. 3.40 V (vdd-gpu-sys)
+    text = set_regulator_range(text, "dcdc2", "0x7a120", "0x177fa0")  # 0.50 V .. 1.54 V (vdd-cpu)
+    text = set_regulator_range(text, "dcdc3", "0x7a120", "0x1c1380")  # 0.50 V .. 1.84 V (vdd-dram DDR3 1.50 V)
+
     # 6. Wi-Fi SDIO pwrseq : PG18 (wlan_regon) + PG19 (chip_en TV98)
     _, w_bo, w_bc = find_node_span(text, "wifi-pwrseq")
     w_body = text[w_bo + 1 : w_bc]
@@ -233,6 +246,9 @@ def patch_dts(text: str) -> str:
     assert "bl31@48000000" in text and "sec-mem@bb000000" in text
     assert "x-powers,ac200-ephy-sunxi" in text
     assert "tv98-usb1-vbus" in text
+    _, d3_bo, d3_bc = find_node_span(text, "dcdc3")
+    d3_body = text[d3_bo + 1 : d3_bc]
+    assert "0x1c1380" in d3_body and "0x10c8e0" not in d3_body, "dcdc3 doit autoriser DDR3 (0x1c1380), pas 1.10 V!"
     return text
 
 
