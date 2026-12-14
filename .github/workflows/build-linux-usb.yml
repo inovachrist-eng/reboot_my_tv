@@ -90,7 +90,13 @@ jobs:
           make -C "$HDR_DIR" \
             ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
             HOSTCC=gcc CC="/tmp/swt6621s/src/cc-wrapper.sh" \
-            -j"$(nproc)" modules_prepare
+            -j"$(nproc)" scripts
+
+          SWT_REAL_CC="aarch64-linux-gnu-gcc" \
+          make -C "$HDR_DIR" \
+            ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            HOSTCC=gcc CC="/tmp/swt6621s/src/cc-wrapper.sh" \
+            -j"$(nproc)" M=scripts/mod
 
           # Restaurer la config/vermagic Armbian exacte (conserver les outils hote scripts/ fraichement compiles)
           cp -a /tmp/hdr_bak/.config "$HDR_DIR/.config"
