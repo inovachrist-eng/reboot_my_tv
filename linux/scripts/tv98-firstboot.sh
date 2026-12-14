@@ -106,6 +106,13 @@ if [[ -n "$ROOT_DEV" ]] && command -v growpart >/dev/null 2>&1; then
     fi
 fi
 
+# 5b. Nettoyage auto d'un eventuel initrd-overlay.img de mise a jour one-shot
+if [[ -f /boot/initrd-overlay.img && -f /boot/extlinux/extlinux.conf ]]; then
+    sed -i 's|INITRD /initrd-overlay\.img|INITRD /initrd.img|' /boot/extlinux/extlinux.conf
+    rm -f /boot/initrd-overlay.img
+    logger -t tv98-firstboot "initrd-overlay.img nettoye et extlinux.conf restaure."
+fi
+
 # 6. Rapport de diagnostic sur /boot (lisible sans SSH si besoin)
 {
     echo "=== TV98 LINUX FIRSTBOOT DIAG ==="
