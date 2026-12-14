@@ -49,6 +49,7 @@ if [[ -d /boot/tv98_firmware ]]; then
         install -m 644 -o root -g root "$fw" "/lib/firmware/$(basename "$fw")"
     done
     rm -rf /boot/tv98_firmware
+    modprobe -r swt6621s_wifi skw_sdio_lite 2>/dev/null || true
     logger -t tv98-firstboot "Firmwares locaux installes dans /lib/firmware/seekwave et /lib/firmware."
 fi
 

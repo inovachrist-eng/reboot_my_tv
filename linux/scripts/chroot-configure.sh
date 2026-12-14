@@ -41,7 +41,7 @@ apt-get install -y -qq --no-install-recommends \
 
 # 3. Pile graphique X11 + Mesa/Panfrost + SVG (librsvg2-common) + polices + bureau XFCE TV complet + apps essentielles
 apt-get install -y -qq --no-install-recommends \
-    xserver-xorg-core xserver-xorg-video-fbdev xserver-xorg-input-libinput xfonts-base \
+    xserver-xorg-core xserver-xorg-video-fbdev xserver-xorg-input-libinput xfonts-base x11-xserver-utils \
     libgl1-mesa-dri mesa-utils librsvg2-common shared-mime-info \
     gvfs gvfs-backends lxpolkit xdg-utils xdg-user-dirs at-spi2-core tumbler \
     lightdm lightdm-gtk-greeter xfce4-session xfwm4 xfdesktop4 xfce4-panel \

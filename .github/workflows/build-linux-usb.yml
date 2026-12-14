@@ -73,17 +73,43 @@ jobs:
           test -d "$HDR_DIR"
           chmod 755 /tmp/swt6621s/src/cc-wrapper.sh || true
 
-          echo "=== Reconstruction native x86_64 de fixdep et modpost (headers arm64) ==="
-          rm -f "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/basic/"*.o \
-                "$HDR_DIR/scripts/mod/modpost" "$HDR_DIR/scripts/mod/mk_elfconfig" "$HDR_DIR/scripts/mod/"*.o
-          make -C "$HDR_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=gcc scripts_basic
-          make -C "$HDR_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=gcc scripts/mod/modpost
+          echo "=== Verification/preparation fixdep et modpost sans syncconfig ==="
+          export QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
+          can_run_bin() {
+            local out rc=0
+            out="$("$1" 2>&1)" || rc=$?
+            if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then return 1; fi
+            if printf '%s' "$out" | grep -qiE 'not found|GLIBC_|cannot open shared object|Exec format error'; then return 1; fi
+            return 0
+          }
+          if ! can_run_bin "$HDR_DIR/scripts/basic/fixdep"; then
+            echo "fixdep arm64 non executable via QEMU_LD_PREFIX -> compilation native x86_64 directe"
+            gcc -O2 -o "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/basic/fixdep.c"
+          fi
+          if ! can_run_bin "$HDR_DIR/scripts/mod/modpost"; then
+            echo "modpost arm64 non executable via QEMU_LD_PREFIX -> compilation native x86_64 directe"
+            MODPOST_SRCS=(
+              "$HDR_DIR/scripts/mod/modpost.c"
+              "$HDR_DIR/scripts/mod/file2alias.c"
+              "$HDR_DIR/scripts/mod/sumversion.c"
+            )
+            [ -f "$HDR_DIR/scripts/mod/symsearch.c" ] && MODPOST_SRCS+=("$HDR_DIR/scripts/mod/symsearch.c")
+            gcc -O2 \
+              -I"$HDR_DIR/scripts/mod" \
+              -I"$HDR_DIR/scripts/include" \
+              -I"$HDR_DIR/include" \
+              -o "$HDR_DIR/scripts/mod/modpost" \
+              "${MODPOST_SRCS[@]}"
+          fi
+          can_run_bin "$HDR_DIR/scripts/basic/fixdep"
+          can_run_bin "$HDR_DIR/scripts/mod/modpost"
           file "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/mod/modpost"
 
           echo "=== Compilation modules swt6621s (ARCH=arm64) ==="
+          SWT_REAL_CC="aarch64-linux-gnu-gcc" \
           make -C "$HDR_DIR" M=/tmp/swt6621s/src \
             ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
-            CC="aarch64-linux-gnu-gcc" \
+            CC="/tmp/swt6621s/src/cc-wrapper.sh" \
             -j"$(nproc)" modules
 
           mkdir -p "/tmp/ext/lib/modules/${KREL}/updates"
