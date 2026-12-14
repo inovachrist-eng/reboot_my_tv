@@ -73,6 +73,13 @@ jobs:
           test -d "$HDR_DIR"
           chmod 755 /tmp/swt6621s/src/cc-wrapper.sh || true
 
+          echo "=== Reconstruction native x86_64 de fixdep et modpost (headers arm64) ==="
+          rm -f "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/basic/"*.o \
+                "$HDR_DIR/scripts/mod/modpost" "$HDR_DIR/scripts/mod/mk_elfconfig" "$HDR_DIR/scripts/mod/"*.o
+          make -C "$HDR_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=gcc scripts_basic
+          make -C "$HDR_DIR" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=gcc scripts/mod/modpost
+          file "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/mod/modpost"
+
           echo "=== Compilation modules swt6621s (ARCH=arm64) ==="
           make -C "$HDR_DIR" M=/tmp/swt6621s/src \
             ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
