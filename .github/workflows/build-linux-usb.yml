@@ -84,7 +84,7 @@ jobs:
           }
           if ! can_run_bin "$HDR_DIR/scripts/basic/fixdep"; then
             echo "fixdep arm64 non executable via QEMU_LD_PREFIX -> compilation native x86_64 directe"
-            gcc -O2 -o "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/basic/fixdep.c"
+            gcc -O2 -I"$HDR_DIR/scripts/include" -o "$HDR_DIR/scripts/basic/fixdep" "$HDR_DIR/scripts/basic/fixdep.c"
           fi
           if ! can_run_bin "$HDR_DIR/scripts/mod/modpost"; then
             echo "modpost arm64 non executable via QEMU_LD_PREFIX -> compilation native x86_64 directe"
