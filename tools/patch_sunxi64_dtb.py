@@ -227,6 +227,39 @@ def patch_dts(text: str) -> str:
     assert n_gpio == 1, "reset-gpios introuvable dans wifi-pwrseq"
     text = text[: w_bo + 1] + w_body_new + text[w_bc:]
 
+    # 6b. Activer eMMC interne TV98 (mmc@4022000, 8-bit, 1.8V aldo1 + 3.3V dldo1, max 100 MHz)
+    # Sur TV98, la banque PC (eMMC) fonctionne en 1.8V (aldo1), comme dans tv98-running.dtb.
+    dldo1_phandle = get_node_phandle(text, "dldo1")
+    aldo1_phandle = get_node_phandle(text, "aldo1")
+    _, pio_bo, pio_bc = find_node_span(text, "pinctrl@300b000")
+    pio_body = text[pio_bo + 1 : pio_bc]
+    pio_body_new, n_vcc_pc = re.subn(
+        r"vcc-pc-supply\s*=\s*<[^>]*>;",
+        f"vcc-pc-supply = <{aldo1_phandle}>;",
+        pio_body,
+        count=1,
+    )
+    assert n_vcc_pc == 1, "vcc-pc-supply introuvable dans pinctrl@300b000"
+    text = text[: pio_bo + 1] + pio_body_new + text[pio_bc:]
+
+    text = set_node_status(text, "mmc@4022000", "okay")
+    _, m2_bo, m2_bc = find_node_span(text, "mmc@4022000")
+    m2_body = text[m2_bo + 1 : m2_bc]
+    m2_body = re.sub(r"max-frequency\s*=\s*<[^>]*>;", "max-frequency = <0x5f5e100>;", m2_body, count=1)
+    for rm_prop in ("cap-sd-highspeed;", "mmc-ddr-3_3v;", "cap-sdio-irq;"):
+        m2_body = m2_body.replace(rm_prop, "")
+    add_m2 = (
+        f"\n\t\tvmmc-supply = <{dldo1_phandle}>;\n"
+        f"\t\tvqmmc-supply = <{aldo1_phandle}>;\n"
+        "\t\tbus-width = <0x08>;\n"
+        "\t\tnon-removable;\n"
+        "\t\tno-sd;\n"
+        "\t\tno-sdio;\n"
+        "\t\tmmc-ddr-1_8v;\n"
+        "\t\tmmc-hs200-1_8v;\n\t"
+    )
+    text = text[: m2_bo + 1] + m2_body.rstrip() + add_m2 + text[m2_bc:]
+
     # 7. Assertions finales de coherence TV98
     for must_ok in (
         "display-engine",
@@ -234,6 +267,7 @@ def patch_dts(text: str) -> str:
         "i2c@5002c00",
         "ethernet@5030000",
         "mmc@4021000",
+        "mmc@4022000",
         "gpu@1800000",
         "usb@5101000",
         "usb@5101400",
