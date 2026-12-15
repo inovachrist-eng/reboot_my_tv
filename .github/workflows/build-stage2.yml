@@ -268,7 +268,7 @@ jobs:
             local rc=0
             timeout 60 qemu-system-aarch64 \
               -M virt -cpu cortex-a53 -m 512 \
-              -nographic -no-reboot \
+              -nic none -nographic -no-reboot \
               -kernel dist/Image \
               -append "console=ttyAMA0 tv98.qemu_test=1" \
               "$@" > "$log_file" 2>&1 || rc=$?
