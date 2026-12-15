@@ -40,8 +40,8 @@ jobs:
               sys.exit(1)
 
           raw = p.read_text(encoding="utf-8")
-          # Verifier l'absence de serial connu ou d'adresse MAC
-          if "CS123458203" in raw or "V4O7FQ7XKNYLKRO7" in raw:
+          # Verifier l'absence de serials/cles/adresses MAC dans MANIFEST.json
+          if re.search(r'(?i)(ro\.serialno|BEGIN .* PRIVATE KEY|ssh-ed25519|\$6\$)', raw):
               print("ERREUR: identifiant sensible detecte dans MANIFEST.json")
               sys.exit(1)
           if re.search(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', raw):
@@ -84,7 +84,8 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\adb_box.ps1 -Target "V4O7FQ7XKNYLKRO7" -CheckOnly 2>&1
+          $env:TV98_FORBIDDEN_SERIALS = 'PERSONAL_PHONE_USB_SERIAL'
+          $out = & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\adb_box.ps1 -Target "PERSONAL_PHONE_USB_SERIAL" -CheckOnly 2>&1
           $exitCode = $LASTEXITCODE
           if ($exitCode -eq 0) {
             Write-Error "ECHEC SECURITE: adb_box.ps1 n'a pas bloque le telephone personnel !"
