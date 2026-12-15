@@ -195,7 +195,7 @@
 };
 
 &pio {
-	vcc-pc-supply = <&reg_dldo1>;
+	vcc-pc-supply = <&reg_aldo1>;
 	vcc-pf-supply = <&reg_dldo1>;
 	vcc-pg-supply = <&reg_aldo1>;
 	vcc-ph-supply = <&reg_dldo1>;

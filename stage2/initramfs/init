@@ -220,9 +220,9 @@ for blk in /sys/block/mmcblk* /sys/block/vd*; do
     [ -e "$blk" ] || continue
     BNAME="$(basename "$blk")"
     REALP="$(readlink -f "$blk" 2>/dev/null || echo '')"
-    # Exclure eMMC interne (04022000.mmc = sdc2)
+    # Exclure eMMC interne (4022000.mmc = sdc2)
     case "$REALP" in
-        *04022000.mmc*) continue ;;
+        *4022000.mmc*) continue ;;
     esac
     for dev in "/dev/${BNAME}p"* "/dev/${BNAME}"[0-9]* "/dev/${BNAME}"; do
         [ -b "$dev" ] || continue
@@ -239,7 +239,7 @@ for blk in /sys/block/mmcblk*; do
     BNAME="$(basename "$blk")"
     REALP="$(readlink -f "$blk" 2>/dev/null || echo '')"
     case "$REALP" in
-        *04022000.mmc*)
+        *4022000.mmc*)
             for dev in "/dev/${BNAME}p"*; do
                 [ -b "$dev" ] || continue
                 try_boot_partition "$dev" "EMMC_LINUX" && exit 0
