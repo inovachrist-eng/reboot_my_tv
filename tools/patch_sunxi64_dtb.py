@@ -74,8 +74,8 @@ def set_node_status(text: str, node_name: str, new_status: str) -> str:
             new_body = body[: m.start()] + f'status = "{new_status}";' + body[m.end() :]
             return text[: bo + 1] + new_body + text[bc:]
 
-    # Si aucune propriete status directe, l'inserer juste avant la fermeture
-    new_body = body.rstrip() + f'\n\t\tstatus = "{new_status}";\n\t'
+    # Si aucune propriete status directe, l'inserer en debut de bloc (avant tout sous-noeud)
+    new_body = f'\n\t\tstatus = "{new_status}";' + body
     return text[: bo + 1] + new_body + text[bc:]
 
 
