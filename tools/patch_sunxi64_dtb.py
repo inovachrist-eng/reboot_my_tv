@@ -227,7 +227,11 @@ def patch_dts(text: str) -> str:
     assert n_gpio == 1, "reset-gpios introuvable dans wifi-pwrseq"
     text = text[: w_bo + 1] + w_body_new + text[w_bc:]
 
-    # 6b. Activer eMMC interne TV98 (mmc@4022000, 8-bit, 1.8V aldo1 + 3.3V dldo1, max 100 MHz)
+    # 6b. Liberer les broches eMMC (PC0/PC13/PC15/PC16) utilisees par SPI0/LEDs sur Orange Pi Zero 2W
+    text = set_node_status(text, "spi@5010000", "disabled")
+    text = set_node_status(text, "leds", "disabled")
+
+    # Activer eMMC interne TV98 (mmc@4022000, 8-bit, 1.8V aldo1 + 3.3V dldo1, max 100 MHz)
     # Sur TV98, la banque PC (eMMC) fonctionne en 1.8V (aldo1), comme dans tv98-running.dtb.
     dldo1_phandle = get_node_phandle(text, "dldo1")
     aldo1_phandle = get_node_phandle(text, "aldo1")
@@ -277,6 +281,8 @@ def patch_dts(text: str) -> str:
         assert st == "okay", f"Noeud {must_ok} n'est pas 'okay' (got: {st})"
 
     assert get_node_direct_status(text, "usb@5100000") == "disabled"
+    assert get_node_direct_status(text, "spi@5010000") == "disabled"
+    assert get_node_direct_status(text, "leds") == "disabled"
     assert "bl31@48000000" in text and "sec-mem@bb000000" in text
     assert "x-powers,ac200-ephy-sunxi" in text
     assert "tv98-usb1-vbus" in text
