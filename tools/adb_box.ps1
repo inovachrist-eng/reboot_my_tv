@@ -39,7 +39,9 @@ if (Test-Path $script:LocalConfigFile) {
         $localCfg = Get-Content -Raw -Path $script:LocalConfigFile | ConvertFrom-Json
         if ($localCfg.ForbiddenSerials) { $script:ForbiddenSerials = @($localCfg.ForbiddenSerials) }
         if ($localCfg.ExpectedSerial)   { $script:ExpectedSerial = [string]$localCfg.ExpectedSerial }
-    } catch {}
+    } catch {
+        Write-Verbose "Config locale adb_local.json ignoree: $_"
+    }
 }
 if ($env:TV98_FORBIDDEN_SERIALS) {
     $script:ForbiddenSerials += ($env:TV98_FORBIDDEN_SERIALS -split ',' | Where-Object { $_ })

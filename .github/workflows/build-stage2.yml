@@ -247,9 +247,9 @@ jobs:
           make_partitioned_boot_disk() {
             local img="$1"
             local label="$2"
-            truncate -s 40M "$img"
+            truncate -s 64M "$img"
             parted -s "$img" mklabel msdos
-            parted -s "$img" mkpart primary fat32 1MiB 39MiB
+            parted -s "$img" mkpart primary fat32 1MiB 63MiB
             parted -s "$img" set 1 boot on
             mformat -i "${img}@@1M" -F -v "$label" ::
             mmd -i "${img}@@1M" ::/boot ::/boot/extlinux
