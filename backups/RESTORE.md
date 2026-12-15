@@ -31,7 +31,7 @@ foreach ($f in $manifest.files) {
 
 ## 3. Prérequis selon l'état de la box
 
-- **Règle ADB absolue :** Toujours passer par `tools\adb_box.ps1` (ne jamais cibler le téléphone `V4O7FQ7XKNYLKRO7` ni lancer `adb kill-server`).
+- **Règle ADB absolue :** Toujours passer par `tools\adb_box.ps1` (ne jamais cibler le téléphone `<SERIAL_TELEPHONE_LOCAL>` ni lancer `adb kill-server`).
 - **Si `super` (`mmcblk0p4`, 2 Gio) doit être touché :** exécuter d'abord `.\tools\backup_partitions.ps1 -IncludeSuper` avant toute opération sur l'eMMC.
 
 ---

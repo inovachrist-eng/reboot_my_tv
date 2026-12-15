@@ -3,7 +3,8 @@
     Wrapper ADB securise pour la box Android TV Allwinner H616 (TV98).
 .DESCRIPTION
     Impose l'utilisation explicite de -s <cible>, bloque strictement le telephone
-    personnel (V4O7FQ7XKNYLKRO7), verifie l'identite materielle de la box avant
+    personnel (configurable dans tools/adb_local.json, non suivi par Git) ainsi que
+    tout peripherique USB local, verifie l'identite materielle de la box avant
     execution, et gere la decouverte IP + retry avec delai croissant.
     Ne lance JAMAIS 'adb kill-server' pour ne pas perturber scrcpy.
 #>
@@ -30,9 +31,23 @@ $ErrorActionPreference = 'Stop'
 
 # === Constantes de securite ===
 $script:AdbExe = 'C:\platform-tools\adb.exe'
-$script:ForbiddenSerials = @('V4O7FQ7XKNYLKRO7')
+$script:LocalConfigFile = Join-Path $PSScriptRoot 'adb_local.json'
+$script:ForbiddenSerials = @()
+$script:ExpectedSerial = ''
+if (Test-Path $script:LocalConfigFile) {
+    try {
+        $localCfg = Get-Content -Raw -Path $script:LocalConfigFile | ConvertFrom-Json
+        if ($localCfg.ForbiddenSerials) { $script:ForbiddenSerials = @($localCfg.ForbiddenSerials) }
+        if ($localCfg.ExpectedSerial)   { $script:ExpectedSerial = [string]$localCfg.ExpectedSerial }
+    } catch {}
+}
+if ($env:TV98_FORBIDDEN_SERIALS) {
+    $script:ForbiddenSerials += ($env:TV98_FORBIDDEN_SERIALS -split ',' | Where-Object { $_ })
+}
+if ($env:TV98_EXPECTED_SERIAL) {
+    $script:ExpectedSerial = $env:TV98_EXPECTED_SERIAL
+}
 $script:ForbiddenCommands = @('kill-server', 'start-server', 'reconnect')
-$script:ExpectedSerial = 'CS123458203'
 $script:ExpectedHardwarePatterns = @('sun50iw9', 'sun50iw9p1', 'h616', 'allwinner')
 $script:DefaultTarget = '192.168.1.23:5555'
 $script:StateFile = Join-Path $PSScriptRoot 'box_state.json'

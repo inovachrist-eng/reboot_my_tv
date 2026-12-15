@@ -17,6 +17,7 @@ backups/tv98_stock/
 
 # Etat local reseau/appareil (IP dynamique, serial, identifiants)
 tools/box_state.json
+tools/adb_local.json
 
 # Projets et caches Ghidra / extractions reverse engineering locales
 *.gpr

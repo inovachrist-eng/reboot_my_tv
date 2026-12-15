@@ -4,7 +4,7 @@
 
 ## Jalon 0 — Socle sécurité, sauvegardes, Ghidra & DevOps CI
 - ✅ Audit contextuel consolidé (`context_detaille.txt` v8 fait foi : H616, 2 Gio RAM, 16 Go eMMC, AXP1530+AXP806, U-Boot 2018.05 sans USB Host ni Ethernet, slot microSD `sdc0` présent).
-- ✅ Wrapper ADB sécurisé [`tools/adb_box.ps1`](../tools/adb_box.ps1) : `-s` imposé, téléphone personnel (`V4O7FQ7XKNYLKRO7`) bloqué, vérification identité matérielle (`CS123458203` + `sun50iw9p1`), scan IP automatique, retry exponentiel, interdiction `adb kill-server`.
+- ✅ Wrapper ADB sécurisé [`tools/adb_box.ps1`](../tools/adb_box.ps1) : `-s` imposé, téléphone personnel (`<SERIAL_TELEPHONE_LOCAL>` via `tools/adb_local.json`) bloqué, vérification identité matérielle (`<SERIAL_BOX_LOCAL>` + `sun50iw9p1`), scan IP automatique, retry exponentiel, interdiction `adb kill-server`.
 - ✅ Inventaire, vérification SHA-256 live et complétion des sauvegardes critiques (18/18 fichiers) dans 2 emplacements (volumes D: et C:), `backups/MANIFEST.json` sans secrets, `backups/RESTORE.md`.
 - ✅ Installation autonome Ghidra 12.2 + JDK 25 portable (`D:\CODAGE\tools\ghidra` + `D:\CODAGE\tools\jdk-25`) et validation `analyzeHeadless`.
 - ✅ Initialisation Git + GitHub Actions CI (`shellcheck`, `PSScriptAnalyzer`, audit sécurité dumps/secrets, tests émulation ARM64 QEMU) au vert.

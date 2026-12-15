@@ -750,7 +750,7 @@ L’appareil `192.168.1.23:5555` est une **box/TV Android Allwinner H616** (`sun
 17. **Vérifier `sunxi-reg`** : test d’accès par app tierce.
 18. **Analyser OP-TEE** : `cat /sys/kernel/tee/*`, `dmesg | grep optee`, SMC direct.
 19. **Vérifier Widevine L1** : `dumpsys media.drm`.
-20. **Lire `usbc0@0/usb_serial_number`** : cohérence avec `CS123458203`.
+20. **Lire `usbc0@0/usb_serial_number`** : cohérence avec `<SERIAL_BOX_LOCAL>`.
 
 ---
 
@@ -762,7 +762,7 @@ L’appareil `192.168.1.23:5555` est une **box/TV Android Allwinner H616** (`sun
 - `ro.product.board` : `exdroid`
 - `ro.product.device` : `p281`
 - `ro.board.platform` : `cupid`
-- `ro.serialno` : `CS123458203`
+- `ro.serialno` : `<SERIAL_BOX_LOCAL>`
 - `/proc/device-tree/compatible` : `allwinner,h616`, `arm,sun50iw9p1`
 - Stockage & bus vérifiés : `mmc0` (`sdc2`) = eMMC Samsung `AJNB3R`, `mmc1` (`sdc0`) = slot microSD externe (vide), `mmc2` (`sdc1`) = SDIO Wi-Fi (`mmc2:8800`), bus I2C `/dev/i2c-3` (`twi3`) et `/dev/i2c-5` (`twi5`, `5-0036` = `axp1530`).
 
