@@ -50,7 +50,7 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
             gcc-arm-none-eabi binutils-arm-none-eabi \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
             build-essential bc bison flex libelf-dev libssl-dev \
             device-tree-compiler cpio xz-utils dosfstools mtools e2fsprogs parted \
             qemu-system-arm shellcheck curl ca-certificates python3
