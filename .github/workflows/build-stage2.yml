@@ -7,7 +7,17 @@ on:
       - "stage2/**"
       - "linux/dts/**"
       - ".github/workflows/build-stage2.yml"
+  pull_request:
+    branches: ["main", "feature/**"]
+    paths:
+      - "stage2/**"
+      - "linux/dts/**"
+      - ".github/workflows/build-stage2.yml"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -15,65 +25,98 @@ permissions:
 jobs:
   build-and-test-stage2:
     name: Build Stage-2 (ARM32 Trampoline + H616 LinuxBoot) & QEMU Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
+      RUNNER_OS_PIN: "ubuntu-24.04"
       KERNEL_VER: "6.12.11"
+      LINUX_SHA256: "475172fdbd87a153f123a57952672e773bdb6daf5b58a417d1a5e419fcfeec49"
       BUSYBOX_VER: "1.36.1"
+      BUSYBOX_SHA256: "b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314"
       KEXEC_VER: "2.0.29"
+      KEXEC_SHA256: "67b1ac503aade45a54db0bc79228a8830a35d5d4f83cee932cff3e7a81a4a9ec"
+      MAX_STAGE2_BYTES: "16252928"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Installer toolchain croisee ARM32/ARM64, QEMU et outils
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
+          set -euo pipefail
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
             gcc-arm-none-eabi binutils-arm-none-eabi \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             build-essential bc bison flex libelf-dev libssl-dev \
-            device-tree-compiler cpio xz-utils dosfstools mtools e2fsprogs \
-            qemu-system-arm shellcheck curl
+            device-tree-compiler cpio xz-utils dosfstools mtools e2fsprogs parted \
+            qemu-system-arm shellcheck curl ca-certificates python3
 
       - name: ShellCheck sur stage2/initramfs/init
         run: shellcheck -S warning stage2/initramfs/init
 
-      - name: Compiler le trampoline ARM32 (stage2/trampoline)
+      - name: Compiler le trampoline ARM32 (stage2/trampoline) et verifier .got vide
         run: |
+          set -euo pipefail
           make -C stage2/trampoline clean all
-          arm-none-eabi-objdump -d stage2/trampoline/trampoline.elf | head -n 60
-          # Verifier qu'il n'y a aucune section .got non vide
-          if arm-none-eabi-readelf -S stage2/trampoline/trampoline.elf | grep -q '\.got'; then
-            echo "::error::Section .got detectee dans trampoline.elf !"
+          arm-none-eabi-objdump -d stage2/trampoline/trampoline.elf | sed -n '1,60p'
+          # Rejeter uniquement une section .got non vide (Size > 0)
+          GOT_NONZERO="$(arm-none-eabi-readelf -SW stage2/trampoline/trampoline.elf | awk '$2 == ".got" && strtonum("0x"$6) > 0 { print $2, $6 }')"
+          if [ -n "$GOT_NONZERO" ]; then
+            echo "::error::Section .got non vide detectee dans trampoline.elf : $GOT_NONZERO"
             exit 1
           fi
 
-      - name: Cache sources et binaires statiques (Linux, BusyBox, kexec)
-        uses: actions/cache@v4
+      - name: Restaurer le cache sources et binaires statiques
+        id: cache-restore
+        uses: actions/cache/restore@v4
         with:
           path: |
             /tmp/src_cache
             /tmp/prebuilt_cache
-          key: tv98-src-v2-${{ env.KERNEL_VER }}-${{ env.BUSYBOX_VER }}-${{ env.KEXEC_VER }}
-          save-always: true
+          key: tv98-src-v3-${{ env.RUNNER_OS_PIN }}-${{ env.KERNEL_VER }}-${{ env.BUSYBOX_VER }}-${{ env.KEXEC_VER }}-${{ hashFiles('stage2/kernel/tv98_stage2.fragment') }}
 
-      - name: Telecharger sources Linux ${{ env.KERNEL_VER }}, BusyBox et kexec-tools
+      - name: Telecharger (atomique) et verifier SHA-256 des archives sources
         run: |
+          set -euo pipefail
           mkdir -p /tmp/src_cache /tmp/prebuilt_cache
-          if [ ! -f "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" ]; then
-            curl -L --fail --retry 3 -o "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" \
-              "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
-          fi
-          if [ ! -f "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" ]; then
-            curl -L --fail --retry 3 -o "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" \
-              "https://busybox.net/downloads/busybox-${BUSYBOX_VER}.tar.bz2"
-          fi
-          if [ ! -f "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" ]; then
-            curl -L --fail --retry 3 -o "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" \
-              "https://cdn.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-${KEXEC_VER}.tar.xz"
-          fi
 
-      - name: Compiler (ou reutiliser du cache) BusyBox statique (aarch64)
+          fetch_verified() {
+            local url="$1"
+            local dest="$2"
+            local expected="$3"
+            if [ -f "$dest" ]; then
+              if printf '%s  %s\n' "$expected" "$dest" | sha256sum -c - >/dev/null 2>&1; then
+                echo "OK (cache): $dest"
+                return 0
+              fi
+              echo "::warning::Checksum invalide dans le cache pour $dest, re-telechargement..."
+              rm -f "$dest"
+            fi
+            curl -fsSL --retry 3 --connect-timeout 30 -o "${dest}.part" "$url"
+            printf '%s  %s\n' "$expected" "${dest}.part" | sha256sum -c -
+            mv -f "${dest}.part" "$dest"
+          }
+
+          fetch_verified \
+            "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz" \
+            "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" \
+            "${LINUX_SHA256}"
+          fetch_verified \
+            "https://busybox.net/downloads/busybox-${BUSYBOX_VER}.tar.bz2" \
+            "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" \
+            "${BUSYBOX_SHA256}"
+          fetch_verified \
+            "https://cdn.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-${KEXEC_VER}.tar.xz" \
+            "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" \
+            "${KEXEC_SHA256}"
+
+      - name: Compiler (ou reutiliser) BusyBox statique AArch64 et verifier ELF
         run: |
+          set -euo pipefail
           mkdir -p /tmp/build /tmp/rootfs/{bin,sbin,etc,proc,sys,dev,mnt/probe,mnt/root,usr/bin,usr/sbin}
           if [ ! -f /tmp/prebuilt_cache/rootfs_busybox.tar ]; then
             tar -xf "/tmp/src_cache/busybox-${BUSYBOX_VER}.tar.bz2" -C /tmp/build
@@ -87,10 +130,17 @@ jobs:
           else
             tar -xf /tmp/prebuilt_cache/rootfs_busybox.tar -C /tmp/rootfs
           fi
-          file /tmp/rootfs/bin/busybox
+          test -x /tmp/rootfs/bin/busybox
+          readelf -h /tmp/rootfs/bin/busybox | grep -q 'Machine:.*AArch64'
+          if readelf -l /tmp/rootfs/bin/busybox | grep -q 'INTERP'; then
+            echo "::error::busybox n'est pas lie statiquement !"
+            exit 1
+          fi
+          echo "OK: busybox ELF64 AArch64 statique verifie."
 
-      - name: Compiler (ou reutiliser du cache) kexec-tools statique (aarch64)
+      - name: Compiler (ou reutiliser) kexec-tools statique AArch64 et verifier ELF
         run: |
+          set -euo pipefail
           if [ ! -f /tmp/prebuilt_cache/kexec ]; then
             tar -xf "/tmp/src_cache/kexec-tools-${KEXEC_VER}.tar.xz" -C /tmp/build
             cd "/tmp/build/kexec-tools-${KEXEC_VER}"
@@ -101,14 +151,29 @@ jobs:
           fi
           cp /tmp/prebuilt_cache/kexec /tmp/rootfs/sbin/kexec
           chmod +x /tmp/rootfs/sbin/kexec
-          file /tmp/rootfs/sbin/kexec
+          readelf -h /tmp/rootfs/sbin/kexec | grep -q 'Machine:.*AArch64'
+          if readelf -l /tmp/rootfs/sbin/kexec | grep -q 'INTERP'; then
+            echo "::error::kexec n'est pas lie statiquement !"
+            exit 1
+          fi
+          echo "OK: kexec ELF64 AArch64 statique verifie."
+
+      - name: Sauvegarder le cache sources et binaires statiques
+        if: steps.cache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /tmp/src_cache
+            /tmp/prebuilt_cache
+          key: tv98-src-v3-${{ env.RUNNER_OS_PIN }}-${{ env.KERNEL_VER }}-${{ env.BUSYBOX_VER }}-${{ env.KEXEC_VER }}-${{ hashFiles('stage2/kernel/tv98_stage2.fragment') }}
 
       - name: Extraire Linux ${{ env.KERNEL_VER }} et compiler sun50i-h616-tv98.dtb
         run: |
+          set -euo pipefail
           tar -xf "/tmp/src_cache/linux-${KERNEL_VER}.tar.xz" -C /tmp/build
           KDIR="/tmp/build/linux-${KERNEL_VER}"
           cp linux/dts/sun50i-h616-tv98.dts "$KDIR/arch/arm64/boot/dts/allwinner/"
-          grep -q 'sun50i-h616-tv98.dtb' "$KDIR/arch/arm64/boot/dts/allwinner/Makefile" || \
+          grep -qx 'dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-tv98.dtb' "$KDIR/arch/arm64/boot/dts/allwinner/Makefile" || \
             echo 'dtb-$(CONFIG_ARCH_SUNXI) += sun50i-h616-tv98.dtb' >> "$KDIR/arch/arm64/boot/dts/allwinner/Makefile"
           cd "$KDIR"
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- allnoconfig
@@ -134,16 +199,22 @@ jobs:
             CONFIG_DMA_SUN6I=y; do
             grep -qx "$opt" .config || { echo "::error::Option critique perdue par olddefconfig: $opt"; exit 1; }
           done
+          # Garantir que CONFIG_KEXEC_FILE reste desactive (kexec_file_load ignore --dtb= sur ARM64)
+          if grep -qx 'CONFIG_KEXEC_FILE=y' .config; then
+            echo "::error::CONFIG_KEXEC_FILE=y ne doit pas etre active dans Stage-2 !"
+            exit 1
+          fi
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- allwinner/sun50i-h616-tv98.dtb
           ls -lh arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb
 
-      - name: Empaqueter initramfs + compiler noyau Stage-2 (Image AArch64)
+      - name: Empaqueter initramfs (-R 0:0) + compiler noyau Stage-2 (Image AArch64)
         run: |
+          set -euo pipefail
           KDIR="/tmp/build/linux-${KERNEL_VER}"
           cp "$KDIR/arch/arm64/boot/dts/allwinner/sun50i-h616-tv98.dtb" /tmp/rootfs/etc/tv98.dtb
           cp stage2/initramfs/init /tmp/rootfs/init
           chmod +x /tmp/rootfs/init
-          (cd /tmp/rootfs && find . -print0 | cpio --null -ov --format=newc > /tmp/initramfs.cpio)
+          (cd /tmp/rootfs && find . -print0 | cpio --null -ov --format=newc -R 0:0 > /tmp/initramfs.cpio)
           ls -lh /tmp/initramfs.cpio
           cd "$KDIR"
           ./scripts/config --set-str CONFIG_INITRAMFS_SOURCE "/tmp/initramfs.cpio"
@@ -151,8 +222,9 @@ jobs:
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image
           ls -lh arch/arm64/boot/Image
 
-      - name: Assembler stage2.bin et verifier taille <= 15.5 MiB
+      - name: Assembler et valider stage2.bin (verify_stage2.py + limite <= 15.5 MiB)
         run: |
+          set -euo pipefail
           KDIR="/tmp/build/linux-${KERNEL_VER}"
           mkdir -p dist
           cp "$KDIR/arch/arm64/boot/Image" dist/Image
@@ -163,61 +235,77 @@ jobs:
             --kernel dist/Image \
             --dtb dist/sun50i-h616-tv98.dtb \
             --output dist/stage2.bin
+          python3 stage2/verify_stage2.py dist/stage2.bin
+          SZ="$(stat -c '%s' dist/stage2.bin)"
+          test "$SZ" -le "${MAX_STAGE2_BYTES}"
           (cd dist && sha256sum stage2.bin Image sun50i-h616-tv98.dtb trampoline.bin > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
-      - name: Tests en emulation reelle qemu-system-aarch64 (1. USB -> 2. SD -> 3. eMMC)
+      - name: Tests en emulation qemu-system-aarch64 (disques MBR partitionnes FAT32 + 1. USB -> 2. SD -> 3. eMMC)
         run: |
           set -euo pipefail
-          # Creer deux disques virtuels FAT32 avec extlinux.conf (un USB, un SD)
-          make_boot_disk() {
+          make_partitioned_boot_disk() {
             local img="$1"
             local label="$2"
-            truncate -s 32M "$img"
-            mkfs.vfat -F 16 -n "$label" "$img" >/dev/null
-            mmd -i "$img" ::/boot ::/boot/extlinux
+            truncate -s 40M "$img"
+            parted -s "$img" mklabel msdos
+            parted -s "$img" mkpart primary fat32 1MiB 39MiB
+            parted -s "$img" set 1 boot on
+            mformat -i "${img}@@1M" -F -v "$label" ::
+            mmd -i "${img}@@1M" ::/boot ::/boot/extlinux
             printf 'DEFAULT linux\nLABEL linux\n  LINUX /boot/Image\n  APPEND console=ttyS0,115200 root=/dev/sda1\n' > /tmp/extlinux.conf
-            mcopy -i "$img" /tmp/extlinux.conf ::/boot/extlinux/extlinux.conf
+            mcopy -i "${img}@@1M" /tmp/extlinux.conf ::/boot/extlinux/extlinux.conf
+            printf 'DUMMY_IMAGE_FOR_QEMU_PATH_CHECK\n' > /tmp/dummy_image
+            mcopy -i "${img}@@1M" /tmp/dummy_image ::/boot/Image
           }
-          make_boot_disk /tmp/usb_disk.img "TV98USB"
-          make_boot_disk /tmp/sd_disk.img  "TV98SD"
+          make_partitioned_boot_disk /tmp/usb_disk.img "TV98USB"
+          make_partitioned_boot_disk /tmp/sd_disk.img  "TV98SD"
 
-          run_qemu() {
-            timeout 35 qemu-system-aarch64 \
+          run_qemu_checked() {
+            local log_file="$1"
+            local expected="$2"
+            shift 2
+            local rc=0
+            timeout 60 qemu-system-aarch64 \
               -M virt -cpu cortex-a53 -m 512 \
               -nographic -no-reboot \
               -kernel dist/Image \
               -append "console=ttyAMA0 tv98.qemu_test=1" \
-              "$@" 2>&1 || true
+              "$@" > "$log_file" 2>&1 || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::QEMU a quitte avec code $rc (log complet ci-dessous)"
+              cat "$log_file"
+              return 1
+            fi
+            if ! grep -Fq "$expected" "$log_file"; then
+              echo "::error::Marqueur attendu introuvable: $expected"
+              cat "$log_file"
+              return 1
+            fi
+            grep -E 'TV98-BOOT|QEMU_TEST_RESULT' "$log_file" || true
           }
 
-          echo "=== TEST A : USB + SD branches -> doit choisir PRIORITE 1 (USB) ==="
-          OUT_A="$(run_qemu \
+          echo "=== TEST A : USB (/dev/sda1) + SD (/dev/mmcblk0p1) -> PRIORITE 1 (USB) ==="
+          run_qemu_checked dist/qemu_test_A.log "QEMU_TEST_RESULT=SELECTED:USB:/dev/sda1:EXTLINUX:/boot/Image" \
             -device qemu-xhci,id=xhci \
             -drive file=/tmp/usb_disk.img,if=none,format=raw,id=usbd \
             -device usb-storage,bus=xhci.0,drive=usbd \
             -device sdhci-pci \
             -drive file=/tmp/sd_disk.img,if=none,format=raw,id=sdd \
-            -device sd-card,drive=sdd)"
-          echo "$OUT_A" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_A"
-          echo "$OUT_A" | grep -q 'QEMU_TEST_RESULT=SELECTED:USB:'
+            -device sd-card,drive=sdd
 
-          echo "=== TEST B : SD seule branchee (/dev/mmcblk0) -> doit choisir PRIORITE 2 (SD) ==="
-          OUT_B="$(run_qemu \
+          echo "=== TEST B : SD seule (/dev/mmcblk0p1) -> PRIORITE 2 (SD) ==="
+          run_qemu_checked dist/qemu_test_B.log "QEMU_TEST_RESULT=SELECTED:SD:/dev/mmcblk0p1:EXTLINUX:/boot/Image" \
             -device sdhci-pci \
             -drive file=/tmp/sd_disk.img,if=none,format=raw,id=sdd \
-            -device sd-card,drive=sdd)"
-          echo "$OUT_B" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_B"
-          echo "$OUT_B" | grep -q 'QEMU_TEST_RESULT=SELECTED:SD:'
+            -device sd-card,drive=sdd
 
-          echo "=== TEST C : Ni USB ni SD -> doit choisir PRIORITE 3 (eMMC Android fallback) ==="
-          OUT_C="$(run_qemu)"
-          echo "$OUT_C" | grep -E 'TV98-BOOT|QEMU_TEST_RESULT' || echo "$OUT_C"
-          echo "$OUT_C" | grep -q 'QEMU_TEST_RESULT=SELECTED:EMMC_ANDROID_FALLBACK'
+          echo "=== TEST C : Ni USB ni SD -> PRIORITE 3 (eMMC Android fallback) ==="
+          run_qemu_checked dist/qemu_test_C.log "QEMU_TEST_RESULT=SELECTED:EMMC_ANDROID_FALLBACK"
 
-          echo "OK: TOUS LES TESTS DE PRIORITE 1. USB -> 2. SD -> 3. eMMC ONT REUSSI DANS QEMU AARCH64 !"
+          echo "OK: TOUS LES TESTS DE PRIORITE 1. USB -> 2. SD -> 3. eMMC (MBR FAT32) ONT REUSSI DANS QEMU AARCH64 !"
 
-      - name: Publier les artefacts Stage-2
+      - name: Publier les artefacts Stage-2 et journaux QEMU
         uses: actions/upload-artifact@v4
         with:
           name: tv98-stage2-build
