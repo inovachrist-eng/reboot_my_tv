@@ -1,0 +1,12 @@
+[Unit]
+Description=Diagnostic automatique au demarrage TV98 (/boot/tv98-boot-diag.log)
+After=local-fs.target boot.mount network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tv98-boot-diag.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

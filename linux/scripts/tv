@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# tv — Interface de commandes simplifiee pour la TV Box Linux (TV98 H616)
+# Usage : tv [gui|cli|restart|status|wifi|logs|diag|help]
+# ==============================================================================
+set -euo pipefail
+
+CMD="${1:-help}"
+shift || true
+
+run_ctl() {
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+        /usr/local/sbin/tv-ctl "$1"
+    else
+        sudo -n /usr/local/sbin/tv-ctl "$1" || {
+            printf '[ERREUR] Permissions insuffisantes pour tv-ctl %s.\n' "$1" >&2
+            exit 1
+        }
+    fi
+}
+
+show_status() {
+    local def_tgt gui_state kver mem_line temp_c mdns_host dri_state failed_cnt
+    def_tgt="$(systemctl get-default 2>/dev/null || echo 'inconnu')"
+    if systemctl is-active --quiet lightdm.service 2>/dev/null; then
+        gui_state="actif (LightDM/XFCE)"
+    else
+        gui_state="inactif (console 24h/24)"
+    fi
+    kver="$(uname -r 2>/dev/null || echo 'inconnu')"
+    mem_line="$(free -h 2>/dev/null | awk '/^Mem:/ {printf "%s utilise / %s total (dispo: %s)", $3, $2, $7}')"
+    if [[ -r /sys/class/thermal/thermal_zone0/temp ]]; then
+        temp_c="$(awk '{printf "%.1f C", $1/1000}' /sys/class/thermal/thermal_zone0/temp)"
+    else
+        temp_c="n/a"
+    fi
+    mdns_host="$(hostname -s 2>/dev/null || echo tv98).local"
+    if [[ -d /dev/dri ]]; then
+        dri_state="$(ls /dev/dri/card* 2>/dev/null | tr '\n' ' ' || echo 'aucun')"
+    else
+        dri_state="absent (fbdev)"
+    fi
+    failed_cnt="$(systemctl --failed --no-legend 2>/dev/null | wc -l || echo '?')"
+
+    printf '=== TV98 Linux — Etat systeme ===\n'
+    printf 'Mode par defaut : %s\n' "$def_tgt"
+    printf 'Bureau GUI      : %s\n' "$gui_state"
+    printf 'Noyau           : %s\n' "$kver"
+    printf 'RAM             : %s\n' "$mem_line"
+    printf 'Temperature CPU : %s\n' "$temp_c"
+    printf 'Affichage DRM   : %s\n' "$dri_state"
+    printf 'Adresse mDNS    : %s\n' "$mdns_host"
+    printf 'Services echec  : %s\n' "$failed_cnt"
+    printf 'Reseau          :\n'
+    ip -br a 2>/dev/null | sed 's/^/  /' || true
+}
+
+handle_wifi() {
+    local sub="${1:-status}"
+    shift || true
+    if ! command -v nmcli >/dev/null 2>&1; then
+        printf '[ERREUR] NetworkManager (nmcli) introuvable.\n' >&2
+        exit 1
+    fi
+    local wifi_dev
+    wifi_dev="$(nmcli -t -f DEVICE,TYPE dev status 2>/dev/null | awk -F: '$2=="wifi"{print $1; exit}' || true)"
+    case "$sub" in
+        status)
+            nmcli dev status
+            if [[ -z "$wifi_dev" ]]; then
+                printf '\n[INFO] Aucune interface Wi-Fi detectee. Lancez `tv diag` pour verifier le pilote/SDIO.\n'
+            fi
+            ;;
+        scan)
+            if [[ -z "$wifi_dev" ]]; then
+                printf '[ERREUR] Aucune interface Wi-Fi detectee.\n' >&2
+                exit 1
+            fi
+            nmcli dev wifi rescan >/dev/null 2>&1 || true
+            nmcli dev wifi list
+            ;;
+        connect)
+            local ssid="${1:-}"
+            if [[ -z "$ssid" ]]; then
+                printf 'Usage : tv wifi connect "<NOM_RESEAU>"\n' >&2
+                exit 1
+            fi
+            if [[ -z "$wifi_dev" ]]; then
+                printf '[ERREUR] Aucune interface Wi-Fi detectee.\n' >&2
+                exit 1
+            fi
+            nmcli --ask dev wifi connect "$ssid"
+            ;;
+        reconnect)
+            run_ctl wifi-reconnect
+            ;;
+        *)
+            printf 'Usage : tv wifi [status|scan|connect "<SSID>"|reconnect]\n' >&2
+            exit 1
+            ;;
+    esac
+}
+
+handle_logs() {
+    local kind="${1:-gui}"
+    case "$kind" in
+        gui)
+            printf '=== Xorg.0.log (EE/WW) ===\n'
+            grep -E '\(EE\)|\(WW\)' /var/log/Xorg.0.log 2>/dev/null | tail -n 25 || echo "(aucun Xorg.0.log)"
+            printf '\n=== ~/.xsession-errors (fin) ===\n'
+            tail -n 25 "$HOME/.xsession-errors" 2>/dev/null || echo "(aucun .xsession-errors)"
+            ;;
+        boot)
+            journalctl -b -p err..warning --no-pager -n 40 2>/dev/null || cat /boot/tv98-boot-diag.log 2>/dev/null || true
+            ;;
+        net)
+            journalctl -u NetworkManager -u avahi-daemon --no-pager -n 40 2>/dev/null || true
+            ;;
+        *)
+            printf 'Usage : tv logs [gui|boot|net]\n' >&2
+            exit 1
+            ;;
+    esac
+}
+
+show_help() {
+    cat <<'EOF'
+Usage : tv <commande>
+
+Commandes principales :
+  tv gui                        Demarrer le bureau graphique XFCE
+  tv cli                        Couper le bureau (mode 24h/24 headless, libere la RAM)
+  tv restart                    Redemarrer proprement la session graphique
+  tv status                     Afficher l'etat complet (mode, RAM, reseau, mDNS, DRM)
+  tv wifi [status|scan|connect] Gerer le Wi-Fi (NetworkManager)
+  tv logs [gui|boot|net]        Afficher les derniers journaux utiles
+  tv diag                       Generer /boot/tv98-boot-diag.log
+  tv help                       Afficher cette aide
+EOF
+}
+
+case "$CMD" in
+    gui)     run_ctl gui ;;
+    cli)     run_ctl cli ;;
+    restart) run_ctl restart ;;
+    status)  show_status ;;
+    wifi)    handle_wifi "$@" ;;
+    logs)    handle_logs "$@" ;;
+    diag)    run_ctl diag ;;
+    help|-h|--help) show_help ;;
+    *)
+        printf '[ERREUR] Commande inconnue : %s\n\n' "$CMD" >&2
+        show_help >&2
+        exit 1
+        ;;
+esac

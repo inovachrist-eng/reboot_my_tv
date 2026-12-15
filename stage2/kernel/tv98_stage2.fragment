@@ -48,10 +48,11 @@ CONFIG_RD_XZ=y
 CONFIG_RD_GZIP=y
 
 # Kexec (coeur du bootloader Stage-2 : sur arm64, ARCH_SUPPORTS_KEXEC exige PM_SLEEP_SMP = SUSPEND + HOTPLUG_CPU)
+# CONFIG_KEXEC_FILE volontairement desactive : sur arm64 kexec_file_load() ignore --dtb= et re-utilise l'ancien DTB Stage-2.
 CONFIG_SUSPEND=y
 CONFIG_HOTPLUG_CPU=y
 CONFIG_KEXEC=y
-CONFIG_KEXEC_FILE=y
+# CONFIG_KEXEC_FILE is not set
 
 # Console serie UART0 + framebuffer/HDMI minimal
 CONFIG_SERIAL_8250=y

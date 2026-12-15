@@ -161,11 +161,13 @@ try_boot_partition() {
                 INITRD_ARG=""
             fi
 
-            log "Chargement kexec : $KPATH ($SRC_LABEL) FDT=$FDT_ARG INITRD=$INITRD_ARG"
+            log "Chargement kexec (-c / kexec_load) : $KPATH ($SRC_LABEL) FDT=$FDT_ARG INITRD=$INITRD_ARG"
+            # Sur ARM64, kexec-tools 2.0.29 utilise kexec_file_load par defaut (qui ignore --dtb=).
+            # -c force kexec_load() pour charger reellement le DTB de la cle USB/SD/eMMC.
             # shellcheck disable=SC2086
-            if kexec -l "$KPATH" $FDT_ARG $INITRD_ARG "$KARGS" >> "$LOG_BUF" 2>&1; then
+            if kexec -c -l "$KPATH" $FDT_ARG $INITRD_ARG "$KARGS" >> "$LOG_BUF" 2>&1; then
                 umount /mnt/probe 2>/dev/null || true
-                log "kexec -l OK -> ecriture tv98-stage2-boot.log puis kexec -e ($SRC_LABEL)..."
+                log "kexec -c -l OK -> ecriture tv98-stage2-boot.log puis kexec -e ($SRC_LABEL)..."
                 flush_log_to_usb "pre-kexec-$SRC_LABEL"
                 kexec -e >> "$LOG_BUF" 2>&1
                 log "ERREUR: kexec -e a retourne !"

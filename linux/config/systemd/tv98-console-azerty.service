@@ -1,0 +1,12 @@
+[Unit]
+Description=Clavier console francais AZERTY (TV98)
+After=systemd-udevd.service
+Before=getty@tty1.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tv98-set-azerty.py
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
